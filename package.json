@@ -3,7 +3,9 @@
   "private": true,
   "scripts": {
     "serve": "node tools/serve.js final 8800",
-    "check": "node tools/check-site.js http://127.0.0.1:8800/"
+    "check": "node tools/check-site.js http://127.0.0.1:8800/",
+    "build": "node tools/build.js",
+    "check:build": "node tools/check-build.js"
   },
   "devDependencies": {
     "playwright-core": "1.57.0"
