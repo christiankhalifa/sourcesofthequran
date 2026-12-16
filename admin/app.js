@@ -110,7 +110,7 @@ const PAGES = {
   tickets: ['Tickets', () => can('tickets')],
   motifs: ['Motif tracker', () => can('motifs')],
   sheets: ['Spreadsheets', () => can('sheets')],
-  team: ['Team and meetings', () => true],
+  team: ['Team and meetings', () => D.myRoles.length > 0],
   reports: ['Reports', () => can('overview')],
   log: ['Activity log', () => can('log')],
   people: ['People and roles', () => can('people') || can('roles')],
@@ -129,7 +129,7 @@ function shell(html) {
   const nav = Object.entries(PAGES).filter(([, p]) => p[1]()).map(([k, p]) =>
     `<a href="#${k}" class="navl ${page === k ? 'on' : ''}" ${page === k ? 'aria-current="page"' : ''}>${p[0]}${n[k] ? `<span class="count">${n[k]}</span>` : ''}</a>`).join('');
   const roleNames = D.myRoles.map(r => D.roles.find(x => x.key === r)?.name || r).join(', ') || 'No role yet';
-  const langs = D.myLangs.length === D.langs.length ? 'all languages' : D.myLangs.map(langName).join(', ');
+  const langs = !D.myLangs.length ? '' : D.myLangs.length === D.langs.length ? 'all languages' : D.myLangs.map(langName).join(', ');
   $('#root').innerHTML = `<div class="app"><aside><div class="logo">Intertextual Qur'an Project</div><nav aria-label="Main">${nav}</nav>
     <div class="foot">${esc(D.me.name)}<br><button data-act="signout">Sign out</button></div></aside>
     <div><header><span><b>${esc(D.me.name)}</b> <span class="mute">· ${esc(roleNames)}${langs ? ' · ' + esc(langs) : ''}</span></span></header><main id="main" data-page="${esc(location.hash.slice(1))}">${html}</main></div></div>`;
@@ -222,7 +222,7 @@ V.text = async (id, lang) => {
     q(sb.from('segments').select('id,n,body').eq('text_id', id).order('n')),
     q(sb.from('segment_translations').select('*').eq('lang', lang).in('segment_id', (await q(sb.from('segments').select('id').eq('text_id', id))).map(s => s.id))),
     j.id ? q(sb.from('job_comments').select('*').eq('job_id', j.id).order('id')) : [],
-    q(sb.from('texts').select('fields').eq('id', id).single())]);
+    q(sb.from('texts').select('fields,refs').eq('id', id).single())]);
   const tr = Object.fromEntries(trs.map(x => [x.segment_id, x]));
   const editing = can('translate') && mine && ['todo', 'translating', 'outdated'].includes(j.status);
   const checking = can('proofread') && mine && ['pr1', 'pr2', 'web1', 'web2'].includes(j.status), block = checking ? proofBlock(j) : '';
@@ -233,6 +233,8 @@ V.text = async (id, lang) => {
   return `<a class="btn" href="javascript:history.back()" style="margin-bottom:16px">Back</a>
     ${head(esc(t.title), `${esc(t.tradition)} · English version ${t.version} · <label>Language <select id="tlang" data-v="${t.id}">${D.langs.map(l => `<option value="${l.code}" ${l.code === lang ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label> ${pill(j.status)}`)}
     <ol class="steps">${flow.map((s, i) => `<li class="${i < at || j.status === 'live' ? 'done' : i === at && j.status !== 'todo' ? 'now' : ''}">${s === 'translating' ? 'Translate' : s === 'approved' ? 'Publish' : STATUS[s]}</li>`).join('')}</ol>
+    <div class="card" id="refs"><div class="row between"><h2>Numerical references</h2>${can('english') ? `<button class="btn" data-act="editRefs" data-v="${t.id}">Edit</button>` : ''}</div>
+    ${full.refs.length ? `<table>${full.refs.map(r => `<tr><th style="width:30%">${esc(r.system)} referencing system</th><td>${esc(r.ref)}</td></tr>`).join('')}</table>` : '<p class="mute">None yet.</p>'}</div>
     ${j.status === 'outdated' ? '<div class="note"><b>The English changed after this was translated.</b> The sections that changed show the old English above the translation.</div>' : ''}
     ${block ? `<div class="note">${block}</div>` : ''}
     <div class="card"><div class="row between"><h2>Sections</h2><span class="row">${can('english') ? `<button class="btn" data-act="editEnglish" data-v="${t.id}">Edit English</button>` : ''}</span></div>
@@ -352,7 +354,8 @@ V.people = async () => {
     <p class="mute">${R ? 'Tick or untick a box and that role changes straight away. The Admin role always has everything.' : 'Only an admin can change these.'}</p></div>`;
 };
 
-V.notes = () => head('Notifications', 'Only what concerns your roles and languages.') +
+V.notes = () => (D.myRoles.length ? '' : '<div class="note"><b>You don\'t have access yet.</b> Ask Mary or Abdul to invite this email address or give you a role.</div>') +
+  head('Notifications', 'Only what concerns your roles and languages.') +
   `<div class="row" style="margin-bottom:14px"><button class="btn" data-act="readAll">Mark all as read</button></div><div class="card">${D.notes.map(n => `<div class="row between comment"><span>${n.read ? '' : '<span class="pill s-outdated">New</span> '}${esc(n.body)} <span class="mute">${new Date(n.created_at).toLocaleString()}</span></span>${n.link ? `<button class="btn" data-act="note" data-v="${n.id}">Open</button>` : ''}</div>`).join('') || 'No notifications yet.'}</div>`;
 
 // ---------- sign in ----------
@@ -361,11 +364,15 @@ function login(msg) {
     <form id="loginForm"><label class="field">Email<input type="email" name="email" required autocomplete="username"></label>
     <label class="field">Password<input type="password" name="password" autocomplete="current-password"></label>
     ${msg ? `<p class="err">${esc(msg)}</p>` : ''}
-    <div class="row"><button class="btn p">Sign in</button><button class="btn" type="button" data-act="magic">Email me a sign-in link</button></div></form></div>`;
+    <div class="row"><button class="btn p" value="in">Sign in</button><button class="btn" value="new">First time? Create my password</button></div></form></div>`;
   $('#loginForm').onsubmit = async e => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
-    const { error } = await sb.auth.signInWithPassword({ email: f.email, password: f.password });
+    if (!f.password || f.password.length < 8) return login('Enter a password of at least 8 characters.');
+    // Anyone can create an account, but only an invited email gets roles; others see nothing.
+    const { error } = e.submitter?.value === 'new'
+      ? await sb.auth.signUp({ email: f.email, password: f.password })
+      : await sb.auth.signInWithPassword({ email: f.email, password: f.password });
     if (error) login(error.message); else go();
   };
 }
@@ -413,12 +420,6 @@ const saveSheet = s => q(sb.from('sheets').update({ cols: s.cols, rows: s.rows, 
 
 const ACT = {
   async signout() { await sb.auth.signOut(); D = null; login(); return false; },
-  async magic() {
-    const email = document.querySelector('#loginForm [name=email]').value;
-    if (!email) return toast('Enter your email first', true), false;
-    const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: location.href.split('#')[0] } });
-    toast(error ? error.message : 'Check your email for the sign-in link', !!error); return false;
-  },
   openFp(d) {
     const xs = fpTexts(+d.v).filter(x => D.segCount[x.text_id]);
     if (xs.length === 1) location.hash = `text/${xs[0].text_id}/${d.l}`;
@@ -484,6 +485,18 @@ const ACT = {
       toast('Linked');
     }); return false;
   },
+  editRefs(d) {
+    q(sb.from('texts').select('refs').eq('id', +d.v).single()).then(({ refs }) => {
+      const rows = [...refs, ...[{ system: 'Old' }, { system: 'New' }, { system: 'Third' }].slice(refs.length)];
+      form('Numerical references', '<p class="mute">The same passage under each referencing system. Leave a reference empty to remove it.</p>' +
+        rows.map((r, i) => `<div class="row"><label class="field">System<input type="text" name="s${i}" value="${esc(r.system)}"></label><label class="field">Reference<input type="text" name="r${i}" value="${esc(r.ref || '')}" placeholder="e.g. 1.155"></label></div>`).join(''), 'Save', async f => {
+        const next = rows.map((_, i) => ({ system: f['s' + i].trim(), ref: f['r' + i].trim() })).filter(r => r.ref);
+        if (next.some(r => !r.system)) throw Error('Give every reference the name of its system.');
+        await q(sb.from('texts').update({ refs: next }).eq('id', +d.v)); toast('References saved');
+      });
+    }).catch(e => toast(e.message, true));
+    return false;
+  },
   async unlink(d) { if (!confirm('Remove this text from that focus point?')) return false; await q(sb.from('focus_point_texts').delete().eq('text_id', +d.v).eq('focus_point_id', +d.l)); toast('Removed'); },
   newTicket(d) {
     const opt = a => a.map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
@@ -542,7 +555,7 @@ const ACT = {
   },
   invite() {
     const roles = D.roles.filter(r => can('roles') || ['lead', 'translator', 'proofreader'].includes(r.key));
-    form('Invite person', F('name', 'Name') + F('email', 'Email', '', '', 'email') + `<p><b>Roles</b></p>${checks('roles', roles.map(r => [r.key, r.name]), ['translator'])}<p><b>Languages</b></p>${checks('langs', D.langs.map(l => [l.code, l.name]), [])}<p class="mute">They sign in with this email, using "Email me a sign-in link", and get these roles straight away.</p>`, 'Save invite', async (f, fd) => {
+    form('Invite person', F('name', 'Name') + F('email', 'Email', '', '', 'email') + `<p><b>Roles</b></p>${checks('roles', roles.map(r => [r.key, r.name]), ['translator'])}<p><b>Languages</b></p>${checks('langs', D.langs.map(l => [l.code, l.name]), [])}<p class="mute">Send them the dashboard link. They choose "First time? Create my password" with this email and get these roles straight away.</p>`, 'Save invite', async (f, fd) => {
       await q(sb.from('invites').insert({ email: f.email.trim().toLowerCase(), name: f.name, roles: fd.getAll('roles'), langs: fd.getAll('langs'), invited_by: D.uid }));
       toast('Invite saved for ' + f.email);
     }); return false;

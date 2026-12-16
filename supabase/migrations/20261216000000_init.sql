@@ -34,6 +34,10 @@ create table invites (
 create function has_perm(p text) returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from user_roles ur join role_perms rp on rp.role = ur.role where ur.user_id = auth.uid() and rp.perm = p)
 $$;
+-- Anyone can create an account, but only people given a role (by invite or by an admin) see anything.
+create function is_member() returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from user_roles where user_id = auth.uid())
+$$;
 create function has_lang(l text) returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from user_langs where user_id = auth.uid() and lang = l)
 $$;
@@ -80,6 +84,9 @@ create table texts (
   tradition text not null,                -- the spreadsheet sheet it came from
   title text not null,
   version int not null default 1,         -- goes up whenever the English changes
+  -- numerical references under each referencing system, e.g. Josephus
+  -- [{"system":"Old","ref":"1.7.1"},{"system":"New","ref":"1.155"}]; some works need three
+  refs jsonb not null default '[]' check (jsonb_typeof(refs) = 'array'),
   fields jsonb not null default '{}',     -- every other spreadsheet column, by header
   updated_at timestamptz not null default now()
 );
@@ -373,23 +380,23 @@ do $$ declare t text; begin
 end $$;
 
 -- Signed-in team members can read the shared reference and content tables.
-create policy "read" on languages for select to authenticated using (true);
-create policy "read" on roles for select to authenticated using (true);
-create policy "read" on role_perms for select to authenticated using (true);
-create policy "read" on profiles for select to authenticated using (true);
-create policy "read" on user_roles for select to authenticated using (true);
-create policy "read" on user_langs for select to authenticated using (true);
-create policy "read" on topics for select to authenticated using (true);
-create policy "read" on focus_points for select to authenticated using (true);
-create policy "read" on texts for select to authenticated using (true);
-create policy "read" on segments for select to authenticated using (true);
-create policy "read" on focus_point_texts for select to authenticated using (true);
-create policy "read" on segment_translations for select to authenticated using (true);
-create policy "read" on jobs for select to authenticated using (true);
-create policy "read" on job_comments for select to authenticated using (true);
-create policy "read" on announcements for select to authenticated using (true);
-create policy "read" on meetings for select to authenticated using (true);
-create policy "read" on availability for select to authenticated using (true);
+create policy "read" on languages for select to authenticated using (is_member());
+create policy "read" on roles for select to authenticated using (is_member());
+create policy "read" on role_perms for select to authenticated using (is_member());
+create policy "read" on profiles for select to authenticated using (is_member());
+create policy "read" on user_roles for select to authenticated using (is_member());
+create policy "read" on user_langs for select to authenticated using (is_member());
+create policy "read" on topics for select to authenticated using (is_member());
+create policy "read" on focus_points for select to authenticated using (is_member());
+create policy "read" on texts for select to authenticated using (is_member());
+create policy "read" on segments for select to authenticated using (is_member());
+create policy "read" on focus_point_texts for select to authenticated using (is_member());
+create policy "read" on segment_translations for select to authenticated using (is_member());
+create policy "read" on jobs for select to authenticated using (is_member());
+create policy "read" on job_comments for select to authenticated using (is_member());
+create policy "read" on announcements for select to authenticated using (is_member());
+create policy "read" on meetings for select to authenticated using (is_member());
+create policy "read" on availability for select to authenticated using (is_member());
 
 -- Managing people and roles.
 create policy "edit" on languages for all to authenticated using (has_perm('languages')) with check (has_perm('languages'));
@@ -424,7 +431,7 @@ create policy "write" on ticket_comments for insert to authenticated with check 
 -- Team page.
 create policy "post" on announcements for insert to authenticated with check (has_perm('announce') and author = auth.uid());
 create policy "edit" on meetings for all to authenticated using (has_perm('announce')) with check (has_perm('announce'));
-create policy "own" on availability for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+create policy "own" on availability for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid() and is_member());
 
 -- Spreadsheets and motifs.
 create policy "read" on sheets for select to authenticated using (has_perm('sheets'));
@@ -440,6 +447,6 @@ create policy "edit" on motif_marks for all to authenticated using (has_perm('mo
 -- (Supabase grants every new function to anon and authenticated by default, so take that back first;
 -- the helpers that write notifications and the log stay internal.)
 revoke execute on all functions in schema public from anon, authenticated, public;
-grant execute on function has_perm(text), has_lang(text), save_translation(bigint, text, jsonb), submit_job(bigint, text),
+grant execute on function has_perm(text), has_lang(text), is_member(), save_translation(bigint, text, jsonb), submit_job(bigint, text),
   approve_job(bigint), request_changes(bigint, text), publish_job(bigint), assign_job(bigint, uuid, date), suggestions(bigint, text)
   to authenticated;

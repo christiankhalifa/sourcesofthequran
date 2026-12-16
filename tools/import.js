@@ -77,7 +77,10 @@ function readTracker(file) {
         const source = clean(r['Source Text']), xk = tradition + '|' + title + '|' + source;
         if (!texts.has(xk)) {
           const fields = Object.fromEntries(Object.entries(r).filter(([k, v]) => !k.startsWith('__EMPTY') && !OWN.includes(k) && !PER_USE.includes(k) && clean(v)).map(([k, v]) => [k.trim(), clean(v)]));
-          const id = (await db.query('insert into texts (tradition, title, fields) values ($1,$2,$3) returning id', [tradition, title, fields])).rows[0].id;
+          // titles like "Antiquities of the Jews 1.7.1 (i.e., 1.155)" already carry both systems
+          const both = title.match(/(\d[\d.:,–-]*)\s*\(i\.\s?e\.,?\s*([\d.:,–-]+)\)\s*$/);
+          const refs = both ? [{ system: 'Old', ref: both[1] }, { system: 'New', ref: both[2] }] : [];
+          const id = (await db.query('insert into texts (tradition, title, refs, fields) values ($1,$2,$3,$4) returning id', [tradition, title, JSON.stringify(refs), fields])).rows[0].id;
           const segs = segment(source);
           if (segs.length) await db.query('insert into segments (text_id, n, body) select $1, n, body from unnest($2::text[]) with ordinality as s(body, n)', [id, segs]);
           segCount += segs.length;

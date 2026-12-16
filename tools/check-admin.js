@@ -128,6 +128,15 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
     await btn(p, 'Add text with date'); await p.fill('dialog [name=name]', "Qur'an 27"); await p.fill('dialog [name=year]', '625'); await p.fill('dialog [name=label]', '7th c. AD'); await p.locator('dialog button[value=ok]').click(); await p.locator('dialog').waitFor({ state: 'hidden' });
     await p.locator('.mk').first().click(); await settle(p);
     check((await p.locator('.mk').first().innerText()) === 'Present' && await p.locator('svg circle').count() === 1, 'motif marked present and drawn on the timeline');
+    // numerical references: imported from "1.7.1 (i.e., 1.155)" titles, and a third system can be added
+    const jos = await one(`select id from texts where title like 'Josephus%(i.e.%' limit 1`);
+    await open(p, `text/${jos.id}/ar`);
+    check((await p.locator('#refs').innerText()).includes('Old referencing system') && (await p.locator('#refs').innerText()).includes('New referencing system'), 'Josephus shows old and new references');
+    await p.locator('#refs').getByRole('button', { name: 'Edit' }).click();
+    await p.fill('dialog [name=s2]', 'Tischendorf'); await p.fill('dialog [name=r2]', '1.2.3');
+    await p.locator('dialog button[value=ok]').click(); await p.locator('dialog').waitFor({ state: 'hidden' });
+    await p.locator('#refs', { hasText: 'Tischendorf' }).waitFor();
+    check((await one('select jsonb_array_length(refs) n from texts where id = $1', [jos.id])).n === 3 && (await p.locator('#refs').innerText()).includes('Tischendorf'), 'a third referencing system saved');
     await open(p, 'log');
     check(await p.locator('main .comment').count() >= 5, 'activity log has ' + await p.locator('main .comment').count() + ' entries');
     await p.context().close();
