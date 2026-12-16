@@ -135,7 +135,15 @@ function shell(html) {
     <button class="collapse" data-act="mini" aria-label="${mini ? 'Expand' : 'Collapse'} the menu" title="${mini ? 'Expand' : 'Collapse'} the menu" aria-expanded="${!mini}">${icon('chev')}</button>
     <nav aria-label="Main">${nav}</nav>
     <button class="navl out" data-act="signout" title="Sign out">${icon('out')}<span class="lbl">Sign out</span></button></aside>
-    <div><header><span class="avatar" aria-hidden="true">${esc(D.me.initials || D.me.name.slice(0, 2).toUpperCase())}</span><span><b>${esc(D.me.name)}</b><br><span class="mute">${esc(roleNames)}${langs ? ' · ' + esc(langs) : ''}</span></span></header><main id="main" data-page="${esc(location.hash.slice(1))}">${html}</main></div></div>`;
+    <div class="scrim" data-act="drawer" aria-hidden="true"></div>
+    <div><header><button class="menu-btn" data-act="drawer" aria-label="Open the menu" aria-expanded="false">${icon('menu')}</button><span class="avatar" aria-hidden="true">${esc(D.me.initials || D.me.name.slice(0, 2).toUpperCase())}</span><span><b>${esc(D.me.name)}</b><br><span class="mute">${esc(roleNames)}${langs ? ' · ' + esc(langs) : ''}</span></span></header><main id="main" data-page="${esc(location.hash.slice(1))}">${html}</main></div></div>`;
+  // On phones, short tables turn into one card per row; each cell gets its column name as a label.
+  for (const t of document.querySelectorAll("main .card > table")) {
+    const heads = [...(t.rows[0]?.cells || [])];
+    if (!heads.length || heads.some(c => c.tagName !== "TH") || heads.length > 5) continue;
+    t.classList.add("stack");
+    for (const r of [...t.rows].slice(1)) [...r.cells].forEach((c, i) => c.dataset.label = heads[i]?.textContent.trim() || "");
+  }
 }
 
 // Outline icons, 24px grid (shapes after Lucide, ISC licence).
@@ -155,6 +163,7 @@ const ICONS = {
   people: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
   notes: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   chev: '<path d="m15 18-6-6 6-6"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
 };
@@ -220,7 +229,7 @@ V.texts = () => {
     `<div class="row" style="margin-bottom:14px"><label>Topic <select id="topic"><option value="all">All topics</option>${tops.map(t => `<option value="${t.id}" ${String(t.id) === String(ui.topic) ? 'selected' : ''}>${esc(topicName(t))}</option>`).join('')}</select></label>
     <label>Status in <select id="lang">${D.langs.map(l => `<option value="${l.code}" ${l.code === lang ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>
     <input type="text" id="q" placeholder="Search" aria-label="Search texts">${can('english') ? '<button class="btn p" data-act="addText">Add text</button>' : ''}</div>
-    <div class="card scroll"><table>${fps.map(fp => {
+    <div class="card scroll"><table class="list">${fps.map(fp => {
       const t = topicName(D.topic[fp.topic_id]), h = t !== last ? `<tr class="grp"><td colspan="3">${esc(t)}</td></tr>` : ''; last = t;
       const xs = fpTexts(fp.id);
       return h + `<tr data-s="${esc((t + ' ' + fp.title + ' ' + fp.long_title + ' ' + xs.map(x => x.text.title).join(' ')).toLowerCase())}"><td style="width:32%"><b>${esc(fp.code)}: ${esc(fp.title)}</b><br><span class="mute">${esc(fp.long_title)}${fp.quran_refs ? ' · Q ' + esc(fp.quran_refs) : ''}</span></td>
@@ -264,7 +273,7 @@ V.text = async (id, lang) => {
     ${block ? `<div class="note">${block}</div>` : ''}
     <div class="card"><div class="row between"><h2>Sections</h2><span class="row">${can('english') ? `<button class="btn" data-act="editEnglish" data-v="${t.id}">Edit English</button>` : ''}</span></div>
     <div class="seg mute" style="border-top:0"><span></span><b>English</b><b>${esc(langName(lang))}</b></div>
-    ${segs.map(s => { const x = tr[s.id], changed = x && x.source_body !== s.body; return `<div class="seg"><span class="num">${s.n}</span><div class="src">${esc(s.body)}</div><div>
+    ${segs.map(s => { const x = tr[s.id], changed = x && x.source_body !== s.body; return `<div class="seg"><span class="num">${s.n}</span><div class="src" data-label="English">${esc(s.body)}</div><div data-label="${esc(langName(lang))}">
       ${changed ? `<div class="old"><b>English before:</b> ${esc(x.source_body)}</div>` : ''}
       ${editing ? `<textarea class="${rtl}" dir="auto" data-seg="${s.id}" aria-label="Section ${s.n} in ${esc(langName(lang))}">${esc(x?.body || '')}</textarea><button class="btn" data-act="suggest" data-v="${s.id}" data-l="${lang}" style="margin-top:6px">Similar translations</button><div id="sg-${s.id}"></div>`
         : `<div class="src ${rtl}" dir="auto">${x ? esc(x.body) : '<span class="mute">Not translated yet</span>'}</div>`}</div></div>`; }).join('') || '<p class="mute">This text has no English source text yet.</p>'}
@@ -595,6 +604,7 @@ const ACT = {
       await q(sb.rpc('set_password', { person: d.v, password: f.password })); toast('Password changed');
     }); return false;
   },
+  drawer() { const a = $('.app'), open = a.classList.toggle('open'); $('.menu-btn').setAttribute('aria-expanded', open); if (open) $('nav a').focus(); return false; },
   mini() { localStorage.setItem('iqp-mini', localStorage.getItem('iqp-mini') === '1' ? '0' : '1'); go(); return false; },
   peek(d, el) { const i = el.previousElementSibling, show = i.type === 'password'; i.type = show ? 'text' : 'password'; el.setAttribute('aria-pressed', show); el.setAttribute('aria-label', (show ? 'Hide' : 'Show') + ' password'); return false; },
   addLang() { form('Add language', F('name', 'Language', '', 'e.g. Somali') + F('code', 'Short code', '', 'e.g. so') + '<label class="ck"><input type="checkbox" name="rtl"> Written right to left</label>', 'Add language', async f => { await q(sb.from('languages').insert({ code: f.code.trim().toLowerCase(), name: f.name, rtl: !!f.rtl })); toast(f.name + ' added'); }); return false; },
@@ -613,6 +623,7 @@ document.addEventListener('click', async e => {
   catch (err) { toast(err.message, true); }
   finally { if (b.isConnected) b.disabled = false; }
 });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('.app.open')) { ACT.drawer(); $('.menu-btn').focus(); } });
 document.addEventListener('change', async e => {
   const t = e.target;
   try {
