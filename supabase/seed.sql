@@ -1,0 +1,22 @@
+-- Reference data. Content and sample people are loaded by tools/import.js and tools/seed-users.js.
+insert into languages (code, name, rtl) values
+  ('ar','Arabic',true),('bn','Bengali',false),('prs','Dari',true),('nl','Dutch',false),('fa','Farsi',true),('fr','French',false),
+  ('de','German',false),('el','Greek',false),('ha','Hausa',false),('he','Hebrew',true),('hi','Hindi',false),('ig','Igbo',false),
+  ('id','Indonesian',false),('ms','Malay',false),('ml','Malayalam',false),('zh','Mandarin',false),('mrw','Maranao',false),
+  ('pt','Portuguese',false),('ru','Russian',false),('es','Spanish',false),('ta','Tamil',false),('tr','Turkish',false),
+  ('ur','Urdu',true),('uz','Uzbek',false);
+
+insert into roles (key, name) values
+  ('admin','Admin'),('head','Head of Modern Languages'),('lead','Language lead'),('translator','Translator'),
+  ('proofreader','Proofreader'),('researcher','Researcher'),('web','Web team'),('viewer','Viewer');
+
+insert into role_perms (role, perm)
+select 'admin', p from unnest(array['overview','assign','english','translate','proofread','publish','people','roles','languages',
+  'tickets','ticketsAll','motifs','motifEdit','sheets','sheetsEdit','announce','log']) p
+union all select 'head', p from unnest(array['overview','assign','translate','proofread','people','languages','motifs','tickets','ticketsAll','sheets','sheetsEdit','announce','log']) p
+union all select 'lead', p from unnest(array['overview','assign','translate','proofread','tickets','sheets','sheetsEdit']) p
+union all select 'translator', p from unnest(array['translate','tickets','sheets']) p
+union all select 'proofreader', p from unnest(array['proofread','tickets']) p
+union all select 'researcher', p from unnest(array['overview','english','motifs','motifEdit','tickets','sheets','sheetsEdit']) p
+union all select 'web', p from unnest(array['overview','motifs','tickets','ticketsAll']) p
+union all select 'viewer', 'overview';

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>IQP Dashboard</title>
+<link rel="stylesheet" href="style.css">
+<style>
+.login{max-width:420px;margin:12vh auto;padding:0 16px}
+nav a{display:flex;justify-content:space-between;align-items:center;color:#e4f0ec;padding:10px;border-radius:8px;text-decoration:none}
+nav a:hover{background:#ffffff1c}
+nav a.on{background:#fff;color:var(--brand);font-weight:600}
+a.btn,a.tk{text-decoration:none;color:inherit;display:inline-block}
+a.tk{display:grid}
+main a{color:var(--brand)}
+.seg{display:grid;grid-template-columns:2.2rem 1fr 1fr;gap:12px;padding:12px 0;border-top:1px solid var(--line);align-items:start}
+.seg .num{color:var(--mute);font-size:13px;padding-top:6px}
+.seg textarea{min-height:90px}
+.seg .old{background:var(--warn-soft);border-radius:6px;padding:6px 8px;font-size:14px;margin-bottom:6px}
+.sugg{font-size:14px;background:#f1f5f3;border-radius:6px;padding:6px 8px;margin-top:6px}
+.sugg button{margin-top:4px}
+.used{font-size:14px}
+.err{color:var(--bad);font-weight:600}
+.loading{color:var(--mute);padding:30px 0}
+@media(max-width:820px){.seg{grid-template-columns:1fr}.seg .num{padding:0}}
+</style>
+</head>
+<body>
+<div id="root"><p class="loading" style="padding:30px">Loading…</p></div>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
