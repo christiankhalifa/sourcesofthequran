@@ -28,7 +28,7 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
     p.on('pageerror', e => errs.push(who + ': ' + e.message));
     p.on('dialog', d => d.accept());
     await p.goto(BASE);
-    await p.fill('[name=email]', who + '@iqp.local'); await p.fill('[name=password]', PW);
+    await p.fill('[name=email]', who + '@intertextualquran.com'); await p.fill('[name=password]', PW);
     await p.click('button:has-text("Sign in")');
     await p.locator('nav').waitFor();
     return p;
@@ -39,7 +39,7 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
 
   try {
     // every page loads for every role
-    for (const who of ['mary', 'abdul', 'bella', 'arp1', 'sharu']) {
+    for (const who of ['mary', 'abd', 'bella', 'arp1', 'sharu']) {
       const p = await as(who);
       const links = await p.locator('nav a').evaluateAll(a => a.map(x => x.getAttribute('href')));
       for (const h of links) { await p.goto(BASE + h); await p.locator('main h1').waitFor(); }
@@ -127,7 +127,7 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
     await open(p, 'motifs'); await btn(p, 'Add motif'); await p.fill('dialog [name=name]', 'Bird carries a letter'); await p.locator('dialog button[value=ok]').click(); await p.locator('dialog').waitFor({ state: 'hidden' });
     await btn(p, 'Add text with date'); await p.fill('dialog [name=name]', "Qur'an 27"); await p.fill('dialog [name=year]', '625'); await p.fill('dialog [name=label]', '7th c. AD'); await p.locator('dialog button[value=ok]').click(); await p.locator('dialog').waitFor({ state: 'hidden' });
     await p.locator('.mk').first().click(); await settle(p);
-    check((await p.locator('.mk').first().innerText()) === 'Present' && await p.locator('svg circle').count() === 1, 'motif marked present and drawn on the timeline');
+    check((await p.locator('.mk').first().innerText()) === 'Present' && await p.locator('main svg circle').count() === 1, 'motif marked present and drawn on the timeline');
     // numerical references: imported from "1.7.1 (i.e., 1.155)" titles, and a third system can be added
     const jos = await one(`select id from texts where title like 'Josephus%(i.e.%' limit 1`);
     await open(p, `text/${jos.id}/ar`);
@@ -142,7 +142,7 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
     await p.context().close();
 
     // what the database itself must refuse
-    const signin = async who => { const c = createClient(API, KEY, { auth: { persistSession: false } }); await c.auth.signInWithPassword({ email: who + '@iqp.local', password: PW }); return c; };
+    const signin = async who => { const c = createClient(API, KEY, { auth: { persistSession: false } }); await c.auth.signInWithPassword({ email: who + '@intertextualquran.com', password: PW }); return c; };
     const bella = await signin('bella'), arp1 = await signin('arp1');
     const job = await one(`select id from jobs where text_id = $1 and lang = 'ar'`, [T.id]);
     const r1 = await bella.rpc('save_translation', { t: T.id, l: 'el', parts: [] });

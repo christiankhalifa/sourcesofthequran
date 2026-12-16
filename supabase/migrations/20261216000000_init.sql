@@ -21,20 +21,10 @@ create table profiles (
 create table user_roles (user_id uuid references profiles on delete cascade, role text references roles on delete cascade on update cascade, primary key (user_id, role));
 create table user_langs (user_id uuid references profiles on delete cascade, lang text references languages on delete cascade, primary key (user_id, lang));
 
--- Someone invited by email gets these roles and languages the moment they first sign in.
-create table invites (
-  email text primary key,
-  name text not null,
-  roles text[] not null default '{}',
-  langs text[] not null default '{}',
-  invited_by uuid references profiles,
-  created_at timestamptz not null default now()
-);
-
 create function has_perm(p text) returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from user_roles ur join role_perms rp on rp.role = ur.role where ur.user_id = auth.uid() and rp.perm = p)
 $$;
--- Anyone can create an account, but only people given a role (by invite or by an admin) see anything.
+-- Only people with a role see anything.
 create function is_member() returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from user_roles where user_id = auth.uid())
 $$;
@@ -43,21 +33,49 @@ create function has_lang(l text) returns boolean language sql stable security de
 $$;
 
 create function handle_new_user() returns trigger language plpgsql security definer set search_path = public as $$
-declare inv invites;
 begin
-  select * into inv from invites where lower(email) = lower(new.email);
   insert into profiles (id, name, initials) values (
     new.id,
-    coalesce(inv.name, new.raw_user_meta_data->>'name', split_part(new.email, '@', 1)),
-    upper(left(regexp_replace(coalesce(inv.name, new.raw_user_meta_data->>'name', new.email), '(\w)\w*\W*', '\1', 'g'), 2)));
-  if inv.email is not null then
-    insert into user_roles select new.id, unnest(inv.roles) on conflict do nothing;
-    insert into user_langs select new.id, unnest(inv.langs) on conflict do nothing;
-    delete from invites where email = inv.email;
-  end if;
+    coalesce(new.raw_user_meta_data->>'name', split_part(new.email, '@', 1)),
+    upper(left(regexp_replace(coalesce(new.raw_user_meta_data->>'name', new.email), '(\w)\w*\W*', '\1', 'g'), 2)));
   return new;
 end $$;
 create trigger on_auth_user_created after insert on auth.users for each row execute function handle_new_user();
+
+-- Accounts exist only because an admin made them: sign-up is switched off (config.toml), and these two
+-- functions are the only way in. Project addresses only, and the admin sets the password.
+create function check_password(pw text) returns void language plpgsql as $$
+begin
+  if length(coalesce(pw, '')) < 10 then raise exception 'The password must be at least 10 characters'; end if;
+end $$;
+
+create function create_account(email text, password text, name text, roles text[], langs text[]) returns uuid
+language plpgsql security definer set search_path = public, extensions as $$
+declare uid uuid := gen_random_uuid(); e text := lower(trim(email));
+begin
+  if not has_perm('accounts') then raise exception 'Only admins can create accounts'; end if;
+  if e !~ '^[a-z0-9._%+-]+@intertextualquran\.com$' then raise exception 'Use a project address ending in @intertextualquran.com'; end if;
+  if exists (select 1 from auth.users u where u.email = e) then raise exception 'That address already has an account'; end if;
+  perform check_password(password);
+  insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    created_at, updated_at, confirmation_token, recovery_token, email_change_token_new, email_change)
+  values ('00000000-0000-0000-0000-000000000000', uid, 'authenticated', 'authenticated', e, crypt(password, gen_salt('bf')), now(),
+    '{"provider":"email","providers":["email"]}', jsonb_build_object('name', name), now(), now(), '', '', '', '');
+  insert into auth.identities (id, user_id, provider_id, provider, identity_data, last_sign_in_at, created_at, updated_at)
+  values (gen_random_uuid(), uid, uid::text, 'email', jsonb_build_object('sub', uid::text, 'email', e, 'email_verified', true), now(), now(), now());
+  insert into user_roles select uid, unnest(roles);
+  insert into user_langs select uid, unnest(langs);
+  return uid;
+end $$;
+
+create function set_password(person uuid, password text) returns void
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if not has_perm('accounts') then raise exception 'Only admins can set passwords'; end if;
+  perform check_password(password);
+  update auth.users set encrypted_password = crypt(password, gen_salt('bf')), updated_at = now() where id = person;
+  if not found then raise exception 'No such person'; end if;
+end $$;
 
 -- ---------- content ----------
 create table topics (
@@ -372,7 +390,7 @@ $$;
 
 -- ---------- row level security ----------
 do $$ declare t text; begin
-  foreach t in array array['languages','roles','role_perms','profiles','user_roles','user_langs','invites','topics','focus_points','texts','segments',
+  foreach t in array array['languages','roles','role_perms','profiles','user_roles','user_langs','topics','focus_points','texts','segments',
     'focus_point_texts','segment_translations','jobs','job_comments','notifications','activity','tickets','ticket_comments','announcements',
     'meetings','availability','sheets','motifs','motif_sources','motif_marks'] loop
     execute format('alter table %I enable row level security', t);
@@ -405,8 +423,6 @@ create policy "edit" on role_perms for all to authenticated using (has_perm('rol
 create policy "edit" on user_roles for all to authenticated using (has_perm('roles')) with check (has_perm('roles'));
 create policy "edit" on user_langs for all to authenticated using (has_perm('people')) with check (has_perm('people'));
 create policy "own name" on profiles for update to authenticated using (id = auth.uid() or has_perm('people')) with check (id = auth.uid() or has_perm('people'));
-create policy "invite" on invites for all to authenticated using (has_perm('people'))
-  with check (has_perm('people') and (has_perm('roles') or roles <@ array['translator', 'proofreader', 'lead']));
 
 -- English content.
 create policy "edit" on topics for all to authenticated using (has_perm('english')) with check (has_perm('english'));
@@ -448,5 +464,6 @@ create policy "edit" on motif_marks for all to authenticated using (has_perm('mo
 -- the helpers that write notifications and the log stay internal.)
 revoke execute on all functions in schema public from anon, authenticated, public;
 grant execute on function has_perm(text), has_lang(text), is_member(), save_translation(bigint, text, jsonb), submit_job(bigint, text),
-  approve_job(bigint), request_changes(bigint, text), publish_job(bigint), assign_job(bigint, uuid, date), suggestions(bigint, text)
+  approve_job(bigint), request_changes(bigint, text), publish_job(bigint), assign_job(bigint, uuid, date), suggestions(bigint, text),
+  create_account(text, text, text, text[], text[]), set_password(uuid, text)
   to authenticated;

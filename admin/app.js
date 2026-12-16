@@ -8,7 +8,7 @@ const STATUS = { todo: 'Not started', translating: 'In translation', outdated: '
 const RANK = Object.keys(STATUS), rank = s => RANK.indexOf(s);
 const STAGES = ['Translated', 'Proofread 1', 'Proofread 2', 'Database', 'Proofread 1', 'Proofread 2'];
 const LEGACY_STEPS = ['translated', 'proofread1', 'proofread2', 'database', 'webProofread1', 'webProofread2'];
-const PERMS = { overview: 'See progress for all languages', assign: 'Assign texts to people', english: 'Add and edit English texts', translate: 'Translate', proofread: 'Proofread and approve', publish: 'Publish to the website', people: 'Invite people', roles: 'Create roles and change permissions', languages: 'Add languages', tickets: 'Open tickets and reply', ticketsAll: 'See, assign and close all tickets', motifs: 'See the motif tracker', motifEdit: 'Add and edit motifs', sheets: 'Open the spreadsheets', sheetsEdit: 'Edit the spreadsheets', announce: 'Post announcements and schedule meetings', log: 'See the activity log' };
+const PERMS = { overview: 'See progress for all languages', assign: 'Assign texts to people', english: 'Add and edit English texts', translate: 'Translate', proofread: 'Proofread and approve', publish: 'Publish to the website', accounts: 'Create accounts and set passwords', people: 'Change people\'s languages', roles: 'Create roles and change permissions', languages: 'Add languages', tickets: 'Open tickets and reply', ticketsAll: 'See, assign and close all tickets', motifs: 'See the motif tracker', motifEdit: 'Add and edit motifs', sheets: 'Open the spreadsheets', sheetsEdit: 'Edit the spreadsheets', announce: 'Post announcements and schedule meetings', log: 'See the activity log' };
 const TSTAT = { open: 'Open', progress: 'In progress', waiting: 'Waiting for reply', done: 'Done' };
 const TYPES = ['Bug', 'Feature', 'Translation question', 'Source question', 'Access request'];
 
@@ -127,13 +127,38 @@ function shell(html) {
   };
   const page = location.hash.slice(1).split('/')[0] || '';
   const nav = Object.entries(PAGES).filter(([, p]) => p[1]()).map(([k, p]) =>
-    `<a href="#${k}" class="navl ${page === k ? 'on' : ''}" ${page === k ? 'aria-current="page"' : ''}>${p[0]}${n[k] ? `<span class="count">${n[k]}</span>` : ''}</a>`).join('');
+    `<a href="#${k}" class="navl ${page === k ? 'on' : ''}" ${page === k ? 'aria-current="page"' : ''} title="${p[0]}">${icon(k)}<span class="lbl">${p[0]}</span>${n[k] ? `<span class="count">${n[k]}</span>` : ''}</a>`).join('');
   const roleNames = D.myRoles.map(r => D.roles.find(x => x.key === r)?.name || r).join(', ') || 'No role yet';
   const langs = !D.myLangs.length ? '' : D.myLangs.length === D.langs.length ? 'all languages' : D.myLangs.map(langName).join(', ');
-  $('#root').innerHTML = `<div class="app"><aside><div class="logo">Intertextual Qur'an Project</div><nav aria-label="Main">${nav}</nav>
-    <div class="foot">${esc(D.me.name)}<br><button data-act="signout">Sign out</button></div></aside>
-    <div><header><span><b>${esc(D.me.name)}</b> <span class="mute">· ${esc(roleNames)}${langs ? ' · ' + esc(langs) : ''}</span></span></header><main id="main" data-page="${esc(location.hash.slice(1))}">${html}</main></div></div>`;
+  const mini = localStorage.getItem('iqp-mini') === '1';
+  $('#root').innerHTML = `<div class="app ${mini ? 'mini' : ''}"><aside><div class="brand"><img src="../final/iqp-logo.png" alt=""><span class="lbl">Intertextual<br>Qur'an Project</span></div>
+    <button class="collapse" data-act="mini" aria-label="${mini ? 'Expand' : 'Collapse'} the menu" title="${mini ? 'Expand' : 'Collapse'} the menu" aria-expanded="${!mini}">${icon('chev')}</button>
+    <nav aria-label="Main">${nav}</nav>
+    <button class="navl out" data-act="signout" title="Sign out">${icon('out')}<span class="lbl">Sign out</span></button></aside>
+    <div><header><span class="avatar" aria-hidden="true">${esc(D.me.initials || D.me.name.slice(0, 2).toUpperCase())}</span><span><b>${esc(D.me.name)}</b><br><span class="mute">${esc(roleNames)}${langs ? ' · ' + esc(langs) : ''}</span></span></header><main id="main" data-page="${esc(location.hash.slice(1))}">${html}</main></div></div>`;
 }
+
+// Outline icons, 24px grid (shapes after Lucide, ISC licence).
+const ICONS = {
+  overview: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+  tracker: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>',
+  texts: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>',
+  translate: '<path d="m5 8 6 6M4 14l6-6 2-3M2 5h12M7 2h1M22 22l-5-10-5 10M14 18h6"/>',
+  proofread: '<path d="M18 6 7 17l-5-5M22 10l-7.5 7.5L13 16"/>',
+  publish: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/>',
+  tickets: '<path d="M2 9a3 3 0 0 0 0 6v3a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3a3 3 0 0 0 0-6V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2z"/><path d="M13 5v2M13 17v2M13 11v2"/>',
+  motifs: '<circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 12h3M14 12h3"/>',
+  sheets: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8M12 13v4"/>',
+  team: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  reports: '<path d="M3 3v18h18M7 16v-5M12 16V7M17 16v-3"/>',
+  log: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/>',
+  people: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
+  notes: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  chev: '<path d="m15 18-6-6 6-6"/>',
+  out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+};
+const icon = k => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[k] || ''}</svg>`;
 
 const V = {};
 
@@ -340,40 +365,40 @@ V.log = async () => {
 };
 
 V.people = async () => {
-  const invites = can('people') ? await all('invites') : [];
-  const R = can('roles');
+  const R = can('roles'), A = can('accounts');
   const rolesOf = id => D.userRoles.filter(r => r.user_id === id).map(r => D.roles.find(x => x.key === r.role)?.name || r.role);
   const langsOf = id => { const l = D.userLangs.filter(r => r.user_id === id).map(r => r.lang); return l.length === D.langs.length ? 'All' : l.map(langName).join(', ') || 'None'; };
   const permOn = (r, p) => D.rolePerms.some(x => x.role === r && x.perm === p);
   return head('People and roles', 'Each person sees only what their roles and languages allow.') +
-    `<div class="card scroll"><div class="row between"><h2>People</h2><div class="row">${can('languages') ? '<button class="btn" data-act="addLang">Add language</button>' : ''}${can('people') ? '<button class="btn p" data-act="invite">Invite person</button>' : ''}</div></div>
-    <table><tr><th>Name</th><th>Roles</th><th>Languages</th><th></th></tr>${D.profiles.map(u => `<tr><td><b>${esc(u.name)}</b> <span class="mute">${esc(u.initials)}</span></td><td>${esc(rolesOf(u.id).join(', ') || 'None')}</td><td>${esc(langsOf(u.id))}</td><td>${can('people') && u.id !== D.uid ? `<button class="btn" data-act="person" data-v="${u.id}">Edit</button>` : ''}</td></tr>`).join('')}</table>
-    ${invites.length ? `<h2 style="margin-top:18px">Invited, not signed in yet</h2><table>${invites.map(i => `<tr><td>${esc(i.name)}</td><td>${esc(i.email)}</td><td>${esc(i.roles.join(', '))}</td><td>${esc(i.langs.map(langName).join(', '))}</td><td><button class="x" data-act="uninvite" data-v="${esc(i.email)}">Cancel</button></td></tr>`).join('')}</table>` : ''}</div>
+    `<div class="card scroll"><div class="row between"><h2>People</h2><div class="row">${can('languages') ? '<button class="btn" data-act="addLang">Add language</button>' : ''}${A ? '<button class="btn p" data-act="addPerson">Create account</button>' : ''}</div></div>
+    <table><tr><th>Name</th><th>Roles</th><th>Languages</th><th></th></tr>${D.profiles.map(u => `<tr><td><b>${esc(u.name)}</b> <span class="mute">${esc(u.initials)}</span></td><td>${esc(rolesOf(u.id).join(', ') || 'None')}</td><td>${esc(langsOf(u.id))}</td><td><div class="row">${can('people') && u.id !== D.uid ? `<button class="btn" data-act="person" data-v="${u.id}">Edit</button>` : ''}${A ? `<button class="btn" data-act="setPassword" data-v="${u.id}">Set password</button>` : ''}</div></td></tr>`).join('')}</table>
+    <p class="mute">${A ? 'Only admins can create accounts and set passwords. Project addresses only (@intertextualquran.com).' : 'New accounts and passwords: ask Mary or Abd.'}</p></div>
     <div class="card scroll"><div class="row between"><h2>What each role can do</h2>${R ? '<button class="btn" data-act="addRole">Create role</button>' : ''}</div>
     <table><tr><th>Permission</th>${D.roles.map(r => `<th class="center">${esc(r.name)}</th>`).join('')}</tr>${Object.entries(PERMS).map(([p, n]) => `<tr><td>${n}</td>${D.roles.map(r => `<td class="center"><input type="checkbox" data-perm="${p}" data-r="${esc(r.key)}" ${permOn(r.key, p) ? 'checked' : ''} ${R && r.key !== 'admin' ? '' : 'disabled'} aria-label="${esc(r.name)}: ${n}"></td>`).join('')}</tr>`).join('')}</table>
     <p class="mute">${R ? 'Tick or untick a box and that role changes straight away. The Admin role always has everything.' : 'Only an admin can change these.'}</p></div>`;
 };
 
-V.notes = () => (D.myRoles.length ? '' : '<div class="note"><b>You don\'t have access yet.</b> Ask Mary or Abdul to invite this email address or give you a role.</div>') +
+V.notes = () => (D.myRoles.length ? '' : '<div class="note"><b>You don\'t have access yet.</b> Ask Mary or Abd to give you a role.</div>') +
   head('Notifications', 'Only what concerns your roles and languages.') +
   `<div class="row" style="margin-bottom:14px"><button class="btn" data-act="readAll">Mark all as read</button></div><div class="card">${D.notes.map(n => `<div class="row between comment"><span>${n.read ? '' : '<span class="pill s-outdated">New</span> '}${esc(n.body)} <span class="mute">${new Date(n.created_at).toLocaleString()}</span></span>${n.link ? `<button class="btn" data-act="note" data-v="${n.id}">Open</button>` : ''}</div>`).join('') || 'No notifications yet.'}</div>`;
 
 // ---------- sign in ----------
-function login(msg) {
-  $('#root').innerHTML = `<div class="login card"><h1>IQP Dashboard</h1><p class="sub">Sign in with the email you were invited with.</p>
-    <form id="loginForm"><label class="field">Email<input type="email" name="email" required autocomplete="username"></label>
-    <label class="field">Password<input type="password" name="password" autocomplete="current-password"></label>
-    ${msg ? `<p class="err">${esc(msg)}</p>` : ''}
-    <div class="row"><button class="btn p" value="in">Sign in</button><button class="btn" value="new">First time? Create my password</button></div></form></div>`;
+function login(msg, email = '') {
+  $('#root').innerHTML = `<div class="auth"><section class="auth-art" aria-hidden="true"><img src="../final/iqp-logo.png" alt="">
+      <p class="auth-quote">The Intertextual Qur'an Project</p><p class="auth-tag">Team dashboard for translation, proofreading and publishing.</p></section>
+    <section class="auth-form"><form id="loginForm" novalidate><h1>Sign in</h1><p class="sub">Use your project address, like <b>name@intertextualquran.com</b>.</p>
+    <label class="field">Email<input type="email" name="email" required autocomplete="username" value="${esc(email)}" placeholder="name@intertextualquran.com" ${email ? '' : 'autofocus'}></label>
+    <label class="field">Password<span class="pw"><input type="password" name="password" required autocomplete="current-password" ${email ? 'autofocus' : ''}><button type="button" class="eye" data-act="peek" aria-label="Show password" aria-pressed="false">${icon('eye')}</button></span></label>
+    <p class="err" role="alert">${msg ? esc(msg) : ''}</p>
+    <button class="btn p wide">Sign in</button>
+    <p class="mute help">Accounts are made by Mary or Abd. Forgot your password? Ask one of them to set a new one.</p></form></section></div>`;
   $('#loginForm').onsubmit = async e => {
     e.preventDefault();
-    const f = Object.fromEntries(new FormData(e.target));
-    if (!f.password || f.password.length < 8) return login('Enter a password of at least 8 characters.');
-    // Anyone can create an account, but only an invited email gets roles; others see nothing.
-    const { error } = e.submitter?.value === 'new'
-      ? await sb.auth.signUp({ email: f.email, password: f.password })
-      : await sb.auth.signInWithPassword({ email: f.email, password: f.password });
-    if (error) login(error.message); else go();
+    const f = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector('.wide');
+    if (!f.email || !f.password) return login('Enter your email and password.', f.email);
+    b.disabled = true; b.textContent = 'Signing in…';
+    const { error } = await sb.auth.signInWithPassword({ email: f.email.trim(), password: f.password });
+    if (error) login(error.message === 'Invalid login credentials' ? 'That email and password don\'t match.' : error.message, f.email); else go();
   };
 }
 
@@ -398,6 +423,9 @@ sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_IN' && !D) go(); if (ev ===
 
 // ---------- dialogs ----------
 const F = (n, l, v = '', ph = '', type = 'text') => `<label class="field">${l}<input type="${type}" name="${n}" value="${esc(v)}" placeholder="${esc(ph)}" required></label>`;
+// A readable random password for the admin to pass on, e.g. "tamo-kesi-ruva-84"
+const newPassword = () => { const r = n => crypto.getRandomValues(new Uint32Array(1))[0] % n, s = () => 'bdfgklmnprstvz'[r(14)] + 'aeiou'[r(5)];
+  return [0, 0, 0].map(() => s() + s()).join('-') + '-' + (10 + r(90)); };
 const checks = (name, opts, on) => `<div class="cks">${opts.map(([k, v]) => `<label class="ck"><input type="checkbox" name="${name}" value="${esc(k)}" ${on.includes(k) ? 'checked' : ''}> ${esc(v)}</label>`).join('')}</div>`;
 function form(title, fields, btn, fn) {
   const d = $('#dlg');
@@ -553,14 +581,22 @@ const ACT = {
       toast(f.name + ' updated');
     }); return false;
   },
-  invite() {
-    const roles = D.roles.filter(r => can('roles') || ['lead', 'translator', 'proofreader'].includes(r.key));
-    form('Invite person', F('name', 'Name') + F('email', 'Email', '', '', 'email') + `<p><b>Roles</b></p>${checks('roles', roles.map(r => [r.key, r.name]), ['translator'])}<p><b>Languages</b></p>${checks('langs', D.langs.map(l => [l.code, l.name]), [])}<p class="mute">Send them the dashboard link. They choose "First time? Create my password" with this email and get these roles straight away.</p>`, 'Save invite', async (f, fd) => {
-      await q(sb.from('invites').insert({ email: f.email.trim().toLowerCase(), name: f.name, roles: fd.getAll('roles'), langs: fd.getAll('langs'), invited_by: D.uid }));
-      toast('Invite saved for ' + f.email);
+  addPerson() {
+    form('Create account', F('name', 'Name') + F('email', 'Project email', '', 'name@intertextualquran.com', 'email') +
+      F('password', 'Password (at least 10 characters)', newPassword()) +
+      `<p><b>Roles</b></p>${checks('roles', D.roles.map(r => [r.key, r.name]), ['translator'])}<p><b>Languages</b></p>${checks('langs', D.langs.map(l => [l.code, l.name]), [])}
+      <p class="mute">Send them the email and password yourself. They can sign in straight away.</p>`, 'Create account', async (f, fd) => {
+      await q(sb.rpc('create_account', { email: f.email, password: f.password, name: f.name, roles: fd.getAll('roles'), langs: fd.getAll('langs') }));
+      toast('Account created for ' + f.email);
     }); return false;
   },
-  async uninvite(d) { await q(sb.from('invites').delete().eq('email', d.v)); toast('Invite cancelled'); },
+  setPassword(d) {
+    form('New password for ' + esc(D.person[d.v].name), F('password', 'Password (at least 10 characters)', newPassword()) + '<p class="mute">Send it to them yourself.</p>', 'Set password', async f => {
+      await q(sb.rpc('set_password', { person: d.v, password: f.password })); toast('Password changed');
+    }); return false;
+  },
+  mini() { localStorage.setItem('iqp-mini', localStorage.getItem('iqp-mini') === '1' ? '0' : '1'); go(); return false; },
+  peek(d, el) { const i = el.previousElementSibling, show = i.type === 'password'; i.type = show ? 'text' : 'password'; el.setAttribute('aria-pressed', show); el.setAttribute('aria-label', (show ? 'Hide' : 'Show') + ' password'); return false; },
   addLang() { form('Add language', F('name', 'Language', '', 'e.g. Somali') + F('code', 'Short code', '', 'e.g. so') + '<label class="ck"><input type="checkbox" name="rtl"> Written right to left</label>', 'Add language', async f => { await q(sb.from('languages').insert({ code: f.code.trim().toLowerCase(), name: f.name, rtl: !!f.rtl })); toast(f.name + ' added'); }); return false; },
   addRole() { form('Create role', F('name', 'Role name', '', 'e.g. Head of Ancient Languages') + '<p class="mute">It starts with no permissions. Tick what it can do in the table.</p>', 'Create role', async f => { await q(sb.from('roles').insert({ key: f.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), name: f.name })); toast(f.name + ' created'); }); return false; },
   async note(d) { const n = D.notes.find(x => x.id === +d.v); await q(sb.from('notifications').update({ read: true }).eq('id', n.id)); const [k, id] = n.link.split('/'); if (k === 'job') { const j = D.jobs.find(x => x.id === +id); location.hash = j ? `text/${j.text_id}/${j.lang}` : 'notes'; } else if (k === 'ticket') location.hash = 'ticket/' + id; else location.hash = n.link; return false; },
@@ -573,7 +609,7 @@ document.addEventListener('click', async e => {
   if (!b || !ACT[b.dataset.act]) return;
   e.preventDefault();
   if (b.tagName === 'BUTTON') b.disabled = true;
-  try { if (await ACT[b.dataset.act](b.dataset) !== false) await go(); }
+  try { if (await ACT[b.dataset.act](b.dataset, b) !== false) await go(); }
   catch (err) { toast(err.message, true); }
   finally { if (b.isConnected) b.disabled = false; }
 });

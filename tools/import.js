@@ -5,9 +5,11 @@
 const XLSX = require('../final/xlsx.full.min.js'), fs = require('fs'), path = require('path'), { Client } = require('pg');
 const DB = process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
 const args = process.argv.slice(2), reset = args.includes('--reset'), trackerPath = args.find(a => !a.startsWith('--'));
-const SHEET_FILE = path.join(__dirname, '..', 'final', 'IQP_Database (Suha).xlsx');
+const dbArg = args.find(a => a.startsWith('--db='));
+// --db=<file> loads another copy of the database spreadsheet, e.g. Mary's master copy
+const SHEET_FILE = dbArg ? dbArg.slice(5) : path.join(__dirname, '..', 'final', 'IQP_Database (Suha).xlsx');
 // Columns that describe this use of a text under one focus point, rather than the text itself.
-const PER_USE = ['Timestamp', 'Antecedent Unit', 'Noted by', 'Significance', 'Overlap', 'Amalgamation', 'Conflation'];
+const PER_USE = ['Timestamp', 'Antecedent Unit', 'Noted by', 'Noted By', 'Notes', 'Owner', 'Significance', 'Overlap', 'Amalgamation', 'Conflation'];
 const OWN = ['Focus Point', 'Antecedent', 'Broad Topic', 'Subtopic', 'Long Focus Point', 'Qur’anic Reference(s)', 'Qur’anic Unit(s)', 'Source Text'];
 
 const slugify = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');

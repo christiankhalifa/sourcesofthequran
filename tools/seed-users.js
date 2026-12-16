@@ -11,7 +11,7 @@ const sb = createClient(env.API_URL, env.SECRET_KEY || env.SERVICE_ROLE_KEY, { a
 const q = async p => { const { data, error } = await p; if (error) throw error; return data; };
 const ALL = ['ar', 'bn', 'prs', 'nl', 'fa', 'fr', 'de', 'el', 'ha', 'he', 'hi', 'ig', 'id', 'ms', 'ml', 'zh', 'mrw', 'pt', 'ru', 'es', 'ta', 'tr', 'ur', 'uz'];
 const PEOPLE = [
-  ['mary', 'Mary', 'MB', ['admin'], ALL], ['abdul', 'Abdul', 'AA', ['head'], ALL],
+  ['mary', 'Mary', 'MB', ['admin'], ALL], ['abd', 'Abd', 'AA', ['admin', 'head'], ALL],
   ['bella', 'Bella', 'IM', ['translator'], ['ar']], ['ct', 'CT', 'CT', ['translator'], ['el']], ['pa', 'PA', 'PA', ['translator'], ['ms']],
   ['sv', 'SV', 'SV', ['translator'], ['ml', 'ru']], ['cv', 'CV', 'CV', ['translator'], ['pt']], ['ab', 'AB', 'AB', ['translator'], ['pt']], ['ep', 'EP', 'EP', ['translator'], ['ur']],
   ['arp1', 'Arabic proofreader 1', 'P1', ['proofreader'], ['ar']], ['arp2', 'Arabic proofreader 2', 'P2', ['proofreader'], ['ar']],
@@ -22,7 +22,7 @@ const sheet = (name, cols, rows, position) => ({ name, cols, rows: rows.map(r =>
 (async () => {
   const existing = (await q(sb.auth.admin.listUsers({ perPage: 1000 }))).users;
   for (const [id, name, ini, roles, langs] of PEOPLE) {
-    const email = id + '@iqp.local';
+    const email = id + '@intertextualquran.com';
     let u = existing.find(x => x.email === email);
     if (!u) u = (await q(sb.auth.admin.createUser({ email, password: PASSWORD, email_confirm: true, user_metadata: { name } }))).user;
     await q(sb.from('profiles').update({ name, initials: ini }).eq('id', u.id));
@@ -38,5 +38,5 @@ const sheet = (name, cols, rows, position) => ({ name, cols, rows: rows.map(r =>
     sheet('Sources and copyright', ['Source', 'Edition', 'Year', 'Used in', 'Copyright checked?'], [['Targum Sheni to Esther', 'Cassel, T&T Clark, Edinburgh', '1888', 'Queen of Sheba', '']], 2),
     sheet('Outreach', ['Organisation', 'Language', 'Owner', 'Status', 'Next step'], [['One for Israel', 'Arabic', 'Abdul', 'To contact', '']], 3),
   ]));
-  console.log(`${PEOPLE.length} accounts ready: <name>@iqp.local, password "${PASSWORD}" (mary, abdul, bella, arp1, arp2, sharu, ...)`);
+  console.log(`${PEOPLE.length} accounts ready: <name>@intertextualquran.com, password "${PASSWORD}" (mary, abd, bella, arp1, arp2, sharu, ...)`);
 })().catch(e => { console.error(e.message); process.exit(1); });
