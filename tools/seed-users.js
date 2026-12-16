@@ -16,12 +16,13 @@ const PEOPLE = [
   ['sv', 'SV', 'SV', ['translator'], ['ml', 'ru']], ['cv', 'CV', 'CV', ['translator'], ['pt']], ['ab', 'AB', 'AB', ['translator'], ['pt']], ['ep', 'EP', 'EP', ['translator'], ['ur']],
   ['arp1', 'Arabic proofreader 1', 'P1', ['proofreader'], ['ar']], ['arp2', 'Arabic proofreader 2', 'P2', ['proofreader'], ['ar']],
   ['sharu', 'Sharu', 'SH', ['web'], []], ['tom', 'Tom', 'TM', ['web'], []],
+  ['bob', 'Bob', 'BO', ['translator'], ['ru'], ['fr']],   // Russian, and possibly French (Mary, 16 Dec)
 ];
 const sheet = (name, cols, rows, position) => ({ name, cols, rows: rows.map(r => cols.map((_, i) => r[i] || '')), position });
 
 (async () => {
   const existing = (await q(sb.auth.admin.listUsers({ perPage: 1000 }))).users;
-  for (const [id, name, ini, roles, langs] of PEOPLE) {
+  for (const [id, name, ini, roles, langs, maybe = []] of PEOPLE) {
     const email = id + '@intertextualquran.com';
     let u = existing.find(x => x.email === email);
     if (!u) u = (await q(sb.auth.admin.createUser({ email, password: PASSWORD, email_confirm: true, user_metadata: { name } }))).user;
@@ -29,11 +30,11 @@ const sheet = (name, cols, rows, position) => ({ name, cols, rows: rows.map(r =>
     await q(sb.from('user_roles').delete().eq('user_id', u.id));
     await q(sb.from('user_langs').delete().eq('user_id', u.id));
     if (roles.length) await q(sb.from('user_roles').insert(roles.map(role => ({ user_id: u.id, role }))));
-    if (langs.length) await q(sb.from('user_langs').insert(langs.map(lang => ({ user_id: u.id, lang }))));
+    const ls = [...langs.map(lang => ({ user_id: u.id, lang, level: 'main' })), ...maybe.map(lang => ({ user_id: u.id, lang, level: 'possible' }))];
+    if (ls.length) await q(sb.from('user_langs').insert(ls));
+    if (id === 'sharu') await q(sb.from('bible_versions').update({ checker: u.id }).eq('lang', 'pt'));
   }
   if (!(await q(sb.from('sheets').select('id'))).length) await q(sb.from('sheets').insert([
-    sheet('Bible versions', ['Language', 'Bible version', 'Year', 'On Bible in Every Language?', 'Status'], (await q(sb.from('languages').select('name').order('name'))).map(({ name }) =>
-      name === 'Arabic' ? [name, 'Van Dyck', '1865', 'Yes', 'Proposed'] : ['Urdu', 'Greek'].includes(name) ? [name, '', '', 'Missing', 'Needs a decision'] : [name]), 0),
     sheet('Glossary', ['English', 'Arabic', 'Note'], [['cock of the wood', 'ديك البرّ', 'Keep it literal'], ['devils, demons and spirits', 'الشياطين والعفاريت والأرواح', 'Always in this order'], ['to worship the sea', 'لتسجد للبحر', 'Literal, follows Cassel'], ['Targum Sheni', 'الترجوم الثاني', ''], ['Source:', 'المصدر:', 'Bold, above the citation']], 1),
     sheet('Sources and copyright', ['Source', 'Edition', 'Year', 'Used in', 'Copyright checked?'], [['Targum Sheni to Esther', 'Cassel, T&T Clark, Edinburgh', '1888', 'Queen of Sheba', '']], 2),
     sheet('Outreach', ['Organisation', 'Language', 'Owner', 'Status', 'Next step'], [['One for Israel', 'Arabic', 'Abdul', 'To contact', '']], 3),

@@ -10,13 +10,33 @@ const dbArg = args.find(a => a.startsWith('--db='));
 const SHEET_FILE = dbArg ? dbArg.slice(5) : path.join(__dirname, '..', 'final', 'IQP_Database (Suha).xlsx');
 // Columns that describe this use of a text under one focus point, rather than the text itself.
 const PER_USE = ['Timestamp', 'Antecedent Unit', 'Noted by', 'Noted By', 'Notes', 'Owner', 'Significance', 'Overlap', 'Amalgamation', 'Conflation'];
-const OWN = ['Focus Point', 'Antecedent', 'Broad Topic', 'Subtopic', 'Long Focus Point', 'Qur’anic Reference(s)', 'Qur’anic Unit(s)', 'Source Text'];
+const OWN = ['Focus Point', 'Antecedent', 'Broad Topic', 'Subtopic', 'Long Focus Point', 'Qur’anic Reference(s)', 'Qur’anic Unit(s)', 'Source Text', 'Presumed Composition Date'];
+
+// A rough year for a date as written, for sorting and timelines: the middle of the centuries named
+// before any "(range: …)". "ca. 4th to 5th century AD" -> 400, "ca. 2nd century BC" -> -150, "501–600" -> 551.
+function yearOf(label) {
+  const main = clean(label).split('(')[0];
+  const span = main.match(/(\d{3,4})\s*[–-]\s*(\d{3,4})/);
+  if (span) return Math.round((+span[1] + +span[2]) / 2);
+  const cs = [...main.matchAll(/(\d+)(?:st|nd|rd|th)/g)].map(m => +m[1]);
+  if (!cs.length) return null;
+  const bc = /\bBC|BCE\b/.test(main), y = c => (bc ? -1 : 1) * ((c - 1) * 100 + 50);
+  return Math.round((y(cs[0]) + y(cs[cs.length - 1])) / 2);
+}
+const selfTest = () => {
+  for (const [l, y] of [['ca. 4th to 5th century AD', 400], ['ca. 2nd century BC', -150], ['501–600', 551], ['pre-3rd century BC', -250],
+    ['ca. 7th century AD (range: 4th to 14th century AD)', 650], ['ca. 1st to 2nd century AD', 100], ['ca. 5th–6th century AD', 500], ['', null]])
+    if (yearOf(l) !== y) throw Error(`yearOf("${l}") = ${yearOf(l)}, expected ${y}`);
+  console.log('yearOf ok'); process.exit(0);
+};
 
 const slugify = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const clean = v => String(v ?? '').trim();
 // Paragraphs, then sentences; "[…]" and quotes stay with their sentence.
 const segment = text => clean(text).split(/\n\s*\n|\r?\n/).flatMap(p =>
   p.trim().split(/(?<=[.!?…][”’"')\]]*)\s+(?=[“‘"'(\[A-Z0-9])/)).map(s => s.trim()).filter(Boolean);
+
+if (args.includes('--test')) selfTest();
 
 function readSheets() {
   const wb = XLSX.read(fs.readFileSync(SHEET_FILE), { type: 'buffer', cellDates: false });
@@ -82,7 +102,9 @@ function readTracker(file) {
           // titles like "Antiquities of the Jews 1.7.1 (i.e., 1.155)" already carry both systems
           const both = title.match(/(\d[\d.:,–-]*)\s*\(i\.\s?e\.,?\s*([\d.:,–-]+)\)\s*$/);
           const refs = both ? [{ system: 'Old', ref: both[1] }, { system: 'New', ref: both[2] }] : [];
-          const id = (await db.query('insert into texts (tradition, title, refs, fields) values ($1,$2,$3,$4) returning id', [tradition, title, JSON.stringify(refs), fields])).rows[0].id;
+          const date = clean(r['Presumed Composition Date']);
+          const id = (await db.query('insert into texts (tradition, title, refs, fields, composed_label, composed_year) values ($1,$2,$3,$4,$5,$6) returning id',
+            [tradition, title, JSON.stringify(refs), fields, date, yearOf(date)])).rows[0].id;
           const segs = segment(source);
           if (segs.length) await db.query('insert into segments (text_id, n, body) select $1, n, body from unnest($2::text[]) with ordinality as s(body, n)', [id, segs]);
           segCount += segs.length;
@@ -93,8 +115,24 @@ function readTracker(file) {
         links.add(lk);
         const use = Object.fromEntries(PER_USE.filter(k => clean(r[k])).map(k => [k, clean(r[k])]));
         await db.query('insert into focus_point_texts (focus_point_id, text_id, fields, position) values ($1,$2,$3,$4)', [fps.get(fk).id, texts.get(xk), use, links.size]);
+        if (use.Significance) (fps.get(fk).sig = fps.get(fk).sig || []).push([title, use.Significance]);
+        fps.get(fk).long = fps.get(fk).long || clean(r['Long Focus Point']).replace(/^[A-Za-z]*\d+\s*[:.]\s*/, '');
       }
     }
+
+    // The website's own wording, to be translated like any text: one per topic, one per focus point.
+    const site = async (ref, title, parts) => {
+      parts = parts.filter(([, body]) => body);
+      const id = (await db.query(`insert into texts (kind, site_ref, tradition, title) values ('site', $1, 'Website wording', $2) returning id`, [ref, title])).rows[0].id;
+      await db.query('insert into segments (text_id, n, label, body) select $1, n, label, body from unnest($2::text[], $3::text[]) with ordinality as s(label, body, n)',
+        [id, parts.map(p => p[0]), parts.map(p => p[1])]);
+      return parts.length;
+    };
+    let siteSegs = 0;
+    for (const name of new Set([...topics.keys()].map(k => k.split('|')[0])))
+      siteSegs += await site('topic:' + name, 'Topic: ' + name, [['Topic', name], ...[...topics.keys()].filter(k => k.split('|')[0] === name && k.split('|')[1]).map(k => ['Subtopic', k.split('|')[1]])]);
+    for (const f of fps.values())
+      siteSegs += await site('fp:' + f.id, `${f.topic} · ${f.code}: ${f.title}`, [['Focus point title', f.title], ['Long focus point title', f.long], ...(f.sig || []).map(([t, s]) => ['Significance: ' + t, s])]);
 
     let matched = 0, unmatched = [];
     if (trackerPath) {
@@ -113,7 +151,7 @@ function readTracker(file) {
     }
     await db.query('commit');
     const shared = (await db.query('select count(*)::int n from (select text_id from focus_point_texts group by 1 having count(*) > 1) x')).rows[0].n;
-    console.log(`topics ${topics.size}, focus points ${fps.size}, texts ${texts.size} (${shared} used by more than one focus point), segments ${segCount}, links ${links.size}`);
+    console.log(`topics ${topics.size}, focus points ${fps.size}, texts ${texts.size} (${shared} used by more than one focus point), segments ${segCount}, links ${links.size}; website wording: ${siteSegs} sections`);
     if (trackerPath) console.log(`tracker: ${matched} focus points matched` + (unmatched.length ? `; not in the database (initials kept only in the Excel file): ${unmatched.join('; ')}` : ''));
   } catch (e) {
     await db.query('rollback').catch(() => {});

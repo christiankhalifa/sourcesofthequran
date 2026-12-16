@@ -8,7 +8,8 @@
     "check:build": "node tools/check-build.js",
     "import": "node tools/import.js",
     "seed:users": "node tools/seed-users.js",
-    "check:admin": "node tools/check-admin.js"
+    "check:admin": "node tools/check-admin.js",
+    "check:features": "node tools/check-features.js"
   },
   "devDependencies": {
     "playwright-core": "1.57.0"

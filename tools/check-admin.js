@@ -124,10 +124,6 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
     await open(p, 'sheets'); const cell = p.locator('[data-cell]').first(); await cell.fill('Arabic*'); await cell.press('Tab'); await p.waitForTimeout(400);
     check((await one(`select rows->0->>0 v from sheets order by position limit 1`)).v === 'Arabic*', 'sheet cell saved');
     await cell.fill('Arabic'); await cell.press('Tab'); await p.waitForTimeout(400);
-    await open(p, 'motifs'); await btn(p, 'Add motif'); await p.fill('dialog [name=name]', 'Bird carries a letter'); await p.locator('dialog button[value=ok]').click(); await p.locator('dialog').waitFor({ state: 'hidden' });
-    await btn(p, 'Add text with date'); await p.fill('dialog [name=name]', "Qur'an 27"); await p.fill('dialog [name=year]', '625'); await p.fill('dialog [name=label]', '7th c. AD'); await p.locator('dialog button[value=ok]').click(); await p.locator('dialog').waitFor({ state: 'hidden' });
-    await p.locator('.mk').first().click(); await settle(p);
-    check((await p.locator('.mk').first().innerText()) === 'Present' && await p.locator('main svg circle').count() === 1, 'motif marked present and drawn on the timeline');
     // numerical references: imported from "1.7.1 (i.e., 1.155)" titles, and a third system can be added
     const jos = await one(`select id from texts where title like 'Josephus%(i.e.%' limit 1`);
     await open(p, `text/${jos.id}/ar`);

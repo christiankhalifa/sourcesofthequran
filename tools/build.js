@@ -1,7 +1,9 @@
 // Builds dist/: the site from final/, plus one ready-made page per focus point at
 // m/<slug>/index.html, so each loads with its content already in the HTML and
 // search engines can read it. The page's own script takes over once it loads.
-// Usage: node tools/build.js
+// Usage: node tools/build.js            (pages tell search engines to stay away; Mary wants the site private for now)
+//        PUBLIC=1 node tools/build.js   (once she says the site can be found)
+const ROBOTS = process.env.PUBLIC === "1" ? "" : `<meta name="robots" content="noindex, nofollow">`;
 const { chromium } = require('playwright-core');
 const fs = require('fs'), path = require('path'), { spawn } = require('child_process');
 const ROOT = path.join(__dirname, '..'), SRC = path.join(ROOT, 'final'), OUT = path.join(ROOT, 'dist'), PORT = 8811;
@@ -32,7 +34,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
       const desc = `${n.title}: the Qur'an side by side with its Jewish, Christian and biblical antecedents. ${n.topic}.`;
       const html = template
         .replace('<html lang="en">', `<html lang="en" data-slug="${esc(n.slug)}">`)
-        .replace(/<title>[^<]*<\/title>/, `<base href="${'../'.repeat(depth)}"><title>${esc(n.title)} · The Intertextual Qur'an Project</title><meta name="description" content="${esc(desc)}">`)
+        .replace(/<title>[^<]*<\/title>/, `<base href="${'../'.repeat(depth)}"><title>${esc(n.title)} · The Intertextual Qur'an Project</title><meta name="description" content="${esc(desc)}">${ROBOTS}`)
         .replace(/(<div[^>]*id="content"[^>]*>)/, `$1${content.replace(/\$/g, '$$$$')}`);
       if (!html.includes(`data-slug="${esc(n.slug)}"`) || !html.includes(content.slice(0, 200))) throw Error('template did not take the content for ' + n.slug);
       const dir = path.join(OUT, 'm', ...n.slug.split('/'));

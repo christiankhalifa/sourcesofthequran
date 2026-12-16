@@ -20,3 +20,13 @@ union all select 'proofreader', p from unnest(array['proofread','tickets']) p
 union all select 'researcher', p from unnest(array['overview','english','motifs','motifEdit','tickets','sheets','sheetsEdit']) p
 union all select 'web', p from unnest(array['overview','motifs','tickets','ticketsAll']) p
 union all select 'viewer', 'overview';
+
+-- Bible versions known so far (as of 2026-12-16), and Mary's goal: the website in 10 languages by March 2027.
+insert into bible_versions (lang, name, year, copyright, permission, online, notes) values
+  ('ar', 'Van Dyck', '1865', '', 'public', 'yes', 'Listed on Bible in Every Language, with NAV.'),
+  ('pt', 'BÍBLIA para todos, Interconfessional Translation', '1993, 2009',
+   'Bible quotations taken from a BÍBLIA para todos [The Bible for Everyone], Interconfessional Translation. Copyright © 1993, 2009 Sociedade Bíblica de Portugal. Used with permission.',
+   'granted', 'unknown', 'Is it online in a format the website can link to? Sharu or Tom is checking.'),
+  ('ur', '', '', '', 'unknown', 'no', 'Missing on Bible in Every Language.'),
+  ('el', '', '', '', 'unknown', 'no', 'Missing on Bible in Every Language.');
+insert into settings (key, value) values ('site_goal', '{"date": "2027-03-31", "count": 10}');
