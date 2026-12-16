@@ -1,16 +1,28 @@
-// Loads the database spreadsheet (and, if given, the Excel translation tracker) into Postgres.
-// Usage: node tools/import.js [--reset] [path/to/tracker.xlsx]
-//   --reset  empties the content tables first (this also deletes translations; local use only)
+// Brings the database spreadsheet (and, if given, the Excel translation tracker) into Postgres.
+// Run it again whenever Mary's sheet changes: it updates in place and keeps every translation.
+//   - texts and focus points are recognised by their spreadsheet key, not by row order
+//   - English that changed marks its translations "needs update" (the old English is kept for the translator)
+//   - links and section ranges added by hand in the dashboard are left alone
+//   - texts that disappear from the sheet are kept, with their translations, and listed
+// Usage: node tools/import.js [--db=<sheet.xlsx>] [--reset] [path/to/tracker.xlsx]
+//   --db=<file>  another copy of the database spreadsheet, e.g. Mary's master copy (default: final/IQP_Database (Suha).xlsx)
+//   --reset      empties the content tables first (this deletes translations; local use only)
+//   --test       runs the self-checks and exits
 // DATABASE_URL defaults to the local Supabase database.
 const XLSX = require('../final/xlsx.full.min.js'), fs = require('fs'), path = require('path'), { Client } = require('pg');
 const DB = process.env.DATABASE_URL || 'postgresql://postgres:postgres@127.0.0.1:54322/postgres';
 const args = process.argv.slice(2), reset = args.includes('--reset'), trackerPath = args.find(a => !a.startsWith('--'));
 const dbArg = args.find(a => a.startsWith('--db='));
-// --db=<file> loads another copy of the database spreadsheet, e.g. Mary's master copy
 const SHEET_FILE = dbArg ? dbArg.slice(5) : path.join(__dirname, '..', 'final', 'IQP_Database (Suha).xlsx');
 // Columns that describe this use of a text under one focus point, rather than the text itself.
 const PER_USE = ['Timestamp', 'Antecedent Unit', 'Noted by', 'Noted By', 'Notes', 'Owner', 'Significance', 'Overlap', 'Amalgamation', 'Conflation'];
 const OWN = ['Focus Point', 'Antecedent', 'Broad Topic', 'Subtopic', 'Long Focus Point', 'Qur’anic Reference(s)', 'Qur’anic Unit(s)', 'Source Text', 'Presumed Composition Date'];
+
+const slugify = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const clean = v => String(v ?? '').trim();
+// Paragraphs, then sentences; "[…]" and quotes stay with their sentence.
+const segment = text => clean(text).split(/\n\s*\n|\r?\n/).flatMap(p =>
+  p.trim().split(/(?<=[.!?…][”’"')\]]*)\s+(?=[“‘"'(\[A-Z0-9])/)).map(s => s.trim()).filter(Boolean);
 
 // A rough year for a date as written, for sorting and timelines: the middle of the centuries named
 // before any "(range: …)". "ca. 4th to 5th century AD" -> 400, "ca. 2nd century BC" -> -150, "501–600" -> 551.
@@ -23,24 +35,77 @@ function yearOf(label) {
   const bc = /\bBC|BCE\b/.test(main), y = c => (bc ? -1 : 1) * ((c - 1) * 100 + 50);
   return Math.round((y(cs[0]) + y(cs[cs.length - 1])) / 2);
 }
-const selfTest = () => {
+
+// Lines up the old sections of a text with the new ones. Unchanged sentences keep their section (and
+// translation) even if others are added or removed around them; within a stretch that changed, old and
+// new sections are paired in order, so an edited sentence keeps its translation, marked as needing an update.
+// Returns, for each new section, the index of the old section it continues, or -1 for a new one.
+function align(oldB, newB) {
+  const n = oldB.length, m = newB.length, L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = oldB[i] === newB[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const same = [];
+  for (let i = 0, j = 0; i < n && j < m;) { if (oldB[i] === newB[j]) { same.push([i, j]); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++; }
+  const out = new Array(m).fill(-1);
+  let pi = 0, pj = 0;
+  for (const [i, j] of [...same, [n, m]]) {
+    for (let k = 0; k < Math.min(i - pi, j - pj); k++) out[pj + k] = pi + k;   // changed sentences, paired in order
+    if (j < m) out[j] = i;
+    pi = i + 1; pj = j + 1;
+  }
+  return out;
+}
+
+if (args.includes('--test')) {
   for (const [l, y] of [['ca. 4th to 5th century AD', 400], ['ca. 2nd century BC', -150], ['501–600', 551], ['pre-3rd century BC', -250],
     ['ca. 7th century AD (range: 4th to 14th century AD)', 650], ['ca. 1st to 2nd century AD', 100], ['ca. 5th–6th century AD', 500], ['', null]])
     if (yearOf(l) !== y) throw Error(`yearOf("${l}") = ${yearOf(l)}, expected ${y}`);
-  console.log('yearOf ok'); process.exit(0);
-};
+  for (const [o, nw, want] of [
+    ['abc', 'abc', [0, 1, 2]], ['abc', 'axc', [0, 1, 2]], ['ab', 'abc', [0, 1, -1]], ['abc', 'bc', [1, 2]],
+    ['ac', 'abc', [0, -1, 1]], ['abc', 'xyz', [0, 1, 2]], ['', 'ab', [-1, -1]], ['abcd', 'axd', [0, 1, 3]]]) {
+    const got = align([...o], [...nw]);
+    if (JSON.stringify(got) !== JSON.stringify(want)) throw Error(`align(${o} -> ${nw}) = ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`);
+  }
+  console.log('self-checks ok'); process.exit(0);
+}
 
-const slugify = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-const clean = v => String(v ?? '').trim();
-// Paragraphs, then sentences; "[…]" and quotes stay with their sentence.
-const segment = text => clean(text).split(/\n\s*\n|\r?\n/).flatMap(p =>
-  p.trim().split(/(?<=[.!?…][”’"')\]]*)\s+(?=[“‘"'(\[A-Z0-9])/)).map(s => s.trim()).filter(Boolean);
-
-if (args.includes('--test')) selfTest();
-
-function readSheets() {
+// ---------- read the spreadsheet into one model ----------
+function readModel() {
   const wb = XLSX.read(fs.readFileSync(SHEET_FILE), { type: 'buffer', cellDates: false });
-  return wb.SheetNames.map(name => ({ name, rows: XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '', raw: false }) }));
+  const topics = new Map(), fps = new Map(), texts = new Map(), links = new Map(), variants = [];
+  for (const sheetName of wb.SheetNames) for (const r of XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '', raw: false })) {
+    // Bible rows have no antecedent title; their reference is the title. Their verses come from
+    // each language's own Bible version, so they have no source text to translate.
+    const topic = clean(r['Broad Topic']), sub = clean(r['Subtopic']), focus = clean(r['Focus Point']);
+    const title = clean(r['Antecedent']) || clean(r['Biblical Reference(s)']) || clean(r['Biblical Unit']);
+    const tradition = clean(r['Broad Literary Category']) || sheetName;
+    if (!topic || !focus || !title) continue;
+    const tk = topic + '|' + sub, fk = tk + '|' + focus, xk = tradition + '|' + title;
+    if (!topics.has(tk)) topics.set(tk, { name: topic, sub, position: topics.size });
+    if (!fps.has(fk)) {
+      const m = focus.match(/^([A-Za-z]*\d+)\s*[:.]\s*(.*)$/);
+      fps.set(fk, { key: fk, tk, topic, sub, code: m ? m[1] : '', title: m ? m[2] : focus, position: fps.size, sig: [],
+        long: clean(r['Long Focus Point']).replace(/^[A-Za-z]*\d+\s*[:.]\s*/, ''), quran_refs: clean(r['Qur’anic Reference(s)']), quran_units: clean(r['Qur’anic Unit(s)']) });
+    }
+    const f = fps.get(fk);
+    f.long = f.long || clean(r['Long Focus Point']).replace(/^[A-Za-z]*\d+\s*[:.]\s*/, '');
+    // A text used under several focus points is one text. Its rows sometimes carry slightly different or
+    // empty copies of the source; the fullest copy is used and the others are listed so Mary can align them.
+    const source = clean(r['Source Text']);
+    const x = texts.get(xk) || texts.set(xk, { key: xk, tradition, title, source: '', copies: new Set(), fields: {}, date: '' }).get(xk);
+    if (source) x.copies.add(source);
+    if (source.length > x.source.length) {
+      x.source = source;
+      x.fields = Object.fromEntries(Object.entries(r).filter(([k, v]) => !k.startsWith('__EMPTY') && !OWN.includes(k) && !PER_USE.includes(k) && clean(v)).map(([k, v]) => [k.trim(), clean(v)]));
+    }
+    x.date = x.date || clean(r['Presumed Composition Date']);
+    const lk = fk + '\u0000' + xk;
+    if (links.has(lk)) continue;
+    const use = Object.fromEntries(PER_USE.filter(k => clean(r[k])).map(k => [k, clean(r[k])]));
+    links.set(lk, { fk, xk, use, position: links.size });
+    if (use.Significance) f.sig.push([title, use.Significance]);
+  }
+  for (const x of texts.values()) if (x.copies.size > 1) variants.push(x.title);
+  return { topics, fps, texts, links, variants };
 }
 
 // The tracker has one row per focus point ("F1: Contemplation") under topic rows, and six columns per language.
@@ -65,93 +130,123 @@ function readTracker(file) {
   return out;
 }
 
+// ---------- bring the database in line with the model ----------
 (async () => {
+  const M = readModel();
   const db = new Client({ connectionString: DB });
   await db.connect();
+  const rows = async (s, a) => (await db.query(s, a)).rows;
+  const stat = { added: 0, changed: 0, kept: [], sections: { same: 0, edited: 0, added: 0, removed: 0 }, fpsGone: [] };
   try {
     await db.query('begin');
-    const { rows: [{ n }] } = await db.query('select count(*)::int n from texts');
-    if (n && !reset) throw Error(`The database already has ${n} texts. Run with --reset to replace them (this deletes translations).`);
     if (reset) await db.query('truncate topics, texts restart identity cascade');
 
-    const topics = new Map(), fps = new Map(), texts = new Map(), links = new Set();
-    let segCount = 0;
-    for (const { name: sheetName, rows } of readSheets()) {
-      for (const r of rows) {
-        // Bible rows have no antecedent title; their reference is the title. Their verses come from
-        // each language's own Bible version, so they have no source text to translate.
-        const topic = clean(r['Broad Topic']), sub = clean(r['Subtopic']), focus = clean(r['Focus Point']);
-        const title = clean(r['Antecedent']) || clean(r['Biblical Reference(s)']) || clean(r['Biblical Unit']);
-        const tradition = clean(r['Broad Literary Category']) || sheetName;
-        if (!topic || !focus || !title) continue;
-        const tk = topic + '|' + sub;
-        if (!topics.has(tk)) topics.set(tk, (await db.query('insert into topics (name, subtopic, position) values ($1,$2,$3) returning id', [topic, sub, topics.size])).rows[0].id);
-        const fk = tk + '|' + focus;
-        if (!fps.has(fk)) {
-          const m = focus.match(/^([A-Za-z]*\d+)\s*[:.]\s*(.*)$/), code = m ? m[1] : '';
-          let slug = slugify(topic + ' ' + sub) + '/' + (slugify(code) || 'm' + fps.size);
-          while ([...fps.values()].some(f => f.slug === slug)) slug += '-' + fps.size;
-          const long = clean(r['Long Focus Point']).replace(/^[A-Za-z]*\d+\s*[:.]\s*/, '');
-          const id = (await db.query('insert into focus_points (topic_id, code, title, long_title, quran_refs, quran_units, slug, position) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id',
-            [topics.get(tk), code, m ? m[2] : focus, long, clean(r['Qur’anic Reference(s)']), clean(r['Qur’anic Unit(s)']), slug, fps.size])).rows[0].id;
-          fps.set(fk, { id, slug, code, title: m ? m[2] : focus, topic });
-        }
-        const source = clean(r['Source Text']), xk = tradition + '|' + title + '|' + source;
-        if (!texts.has(xk)) {
-          const fields = Object.fromEntries(Object.entries(r).filter(([k, v]) => !k.startsWith('__EMPTY') && !OWN.includes(k) && !PER_USE.includes(k) && clean(v)).map(([k, v]) => [k.trim(), clean(v)]));
-          // titles like "Antiquities of the Jews 1.7.1 (i.e., 1.155)" already carry both systems
-          const both = title.match(/(\d[\d.:,–-]*)\s*\(i\.\s?e\.,?\s*([\d.:,–-]+)\)\s*$/);
-          const refs = both ? [{ system: 'Old', ref: both[1] }, { system: 'New', ref: both[2] }] : [];
-          const date = clean(r['Presumed Composition Date']);
-          const id = (await db.query('insert into texts (tradition, title, refs, fields, composed_label, composed_year) values ($1,$2,$3,$4,$5,$6) returning id',
-            [tradition, title, JSON.stringify(refs), fields, date, yearOf(date)])).rows[0].id;
-          const segs = segment(source);
-          if (segs.length) await db.query('insert into segments (text_id, n, body) select $1, n, body from unnest($2::text[]) with ordinality as s(body, n)', [id, segs]);
-          segCount += segs.length;
-          texts.set(xk, id);
-        }
-        const lk = fps.get(fk).id + '|' + texts.get(xk);
-        if (links.has(lk)) continue;
-        links.add(lk);
-        const use = Object.fromEntries(PER_USE.filter(k => clean(r[k])).map(k => [k, clean(r[k])]));
-        await db.query('insert into focus_point_texts (focus_point_id, text_id, fields, position) values ($1,$2,$3,$4)', [fps.get(fk).id, texts.get(xk), use, links.size]);
-        if (use.Significance) (fps.get(fk).sig = fps.get(fk).sig || []).push([title, use.Significance]);
-        fps.get(fk).long = fps.get(fk).long || clean(r['Long Focus Point']).replace(/^[A-Za-z]*\d+\s*[:.]\s*/, '');
+    // The sections of one text: unchanged ones stay put, edited ones are updated in place (the database
+    // marks translations outdated), new ones are added, removed ones deleted.
+    async function syncSections(textId, parts) {
+      const old = await rows('select id, body, label from segments where text_id = $1 order by n', [textId]);
+      const map = align(old.map(s => s.body), parts.map(p => p.body)), used = new Set(map.filter(i => i >= 0));
+      await db.query('update segments set n = -n where text_id = $1', [textId]);   // free the numbers; the body is untouched
+      for (const [i, s] of old.entries()) if (!used.has(i)) { await db.query('delete from segments where id = $1', [s.id]); stat.sections.removed++; }
+      for (const [j, p] of parts.entries()) {
+        const o = map[j] >= 0 ? old[map[j]] : null;
+        if (!o) { await db.query('insert into segments (text_id, n, label, body) values ($1,$2,$3,$4)', [textId, j + 1, p.label || '', p.body]); stat.sections.added++; continue; }
+        await db.query('update segments set n = $2, label = $3, body = $4 where id = $1', [o.id, j + 1, p.label || '', p.body]);
+        stat.sections[o.body === p.body ? 'same' : 'edited']++;
       }
     }
 
-    // The website's own wording, to be translated like any text: one per topic, one per focus point.
-    const site = async (ref, title, parts) => {
-      parts = parts.filter(([, body]) => body);
-      const id = (await db.query(`insert into texts (kind, site_ref, tradition, title) values ('site', $1, 'Website wording', $2) returning id`, [ref, title])).rows[0].id;
-      await db.query('insert into segments (text_id, n, label, body) select $1, n, label, body from unnest($2::text[], $3::text[]) with ordinality as s(label, body, n)',
-        [id, parts.map(p => p[0]), parts.map(p => p[1])]);
-      return parts.length;
-    };
-    let siteSegs = 0;
-    for (const name of new Set([...topics.keys()].map(k => k.split('|')[0])))
-      siteSegs += await site('topic:' + name, 'Topic: ' + name, [['Topic', name], ...[...topics.keys()].filter(k => k.split('|')[0] === name && k.split('|')[1]).map(k => ['Subtopic', k.split('|')[1]])]);
-    for (const f of fps.values())
-      siteSegs += await site('fp:' + f.id, `${f.topic} · ${f.code}: ${f.title}`, [['Focus point title', f.title], ['Long focus point title', f.long], ...(f.sig || []).map(([t, s]) => ['Significance: ' + t, s])]);
+    // topics
+    const topicId = new Map();
+    for (const t of await rows('select id, name, subtopic from topics')) topicId.set(t.name + '|' + t.subtopic, t.id);
+    for (const [tk, t] of M.topics) {
+      if (topicId.has(tk)) await db.query('update topics set position = $2 where id = $1', [topicId.get(tk), t.position]);
+      else topicId.set(tk, (await rows('insert into topics (name, subtopic, position) values ($1,$2,$3) returning id', [t.name, t.sub, t.position]))[0].id);
+    }
 
-    let matched = 0, unmatched = [];
+    // focus points: kept by key, so their slug (the website address) and tracker initials stay
+    const oldFps = await rows('select id, source_key, slug, title, code from focus_points');
+    const slugs = new Set(oldFps.map(f => f.slug)), fpId = new Map(oldFps.filter(f => f.source_key).map(f => [f.source_key, f.id]));
+    for (const f of M.fps.values()) {
+      const vals = [topicId.get(f.tk), f.code, f.title, f.long, f.quran_refs, f.quran_units, f.position];
+      if (fpId.has(f.key)) { await db.query('update focus_points set topic_id=$2, code=$3, title=$4, long_title=$5, quran_refs=$6, quran_units=$7, position=$8 where id=$1', [fpId.get(f.key), ...vals]); continue; }
+      let slug = slugify(f.topic + ' ' + f.sub) + '/' + (slugify(f.code) || 'm' + f.position);
+      for (let k = 2; slugs.has(slug); k++) slug = slug.replace(/-\d+$/, '') + '-' + k;
+      slugs.add(slug);
+      fpId.set(f.key, (await rows('insert into focus_points (topic_id, code, title, long_title, quran_refs, quran_units, position, slug, source_key) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id', [...vals, slug, f.key]))[0].id);
+    }
+    for (const f of oldFps) if (f.source_key && !M.fps.has(f.source_key)) { stat.fpsGone.push(f.code + ': ' + f.title); await db.query('delete from focus_points where id = $1', [f.id]); }
+    await db.query('delete from topics t where not exists (select 1 from focus_points f where f.topic_id = t.id)');
+
+    // source texts
+    const textId = new Map((await rows(`select id, source_key from texts where kind = 'source' and source_key is not null`)).map(t => [t.source_key, t.id]));
+    for (const x of M.texts.values()) {
+      // titles like "Antiquities of the Jews 1.7.1 (i.e., 1.155)" already carry both referencing systems
+      const both = x.title.match(/(\d[\d.:,–-]*)\s*\(i\.\s?e\.,?\s*([\d.:,–-]+)\)\s*$/);
+      const refs = JSON.stringify(both ? [{ system: 'Old', ref: both[1] }, { system: 'New', ref: both[2] }] : []);
+      if (textId.has(x.key)) {
+        // the sheet is the master for these; references added in the dashboard are not overwritten
+        await db.query(`update texts set tradition=$2, title=$3, fields=$4, composed_label=$5, composed_year=$6, refs = case when refs = '[]' then $7::jsonb else refs end where id=$1`,
+          [textId.get(x.key), x.tradition, x.title, x.fields, x.date, yearOf(x.date), refs]);
+        stat.changed++;
+      } else {
+        textId.set(x.key, (await rows('insert into texts (tradition, title, refs, fields, composed_label, composed_year, source_key) values ($1,$2,$3,$4,$5,$6,$7) returning id',
+          [x.tradition, x.title, refs, x.fields, x.date, yearOf(x.date), x.key]))[0].id);
+        stat.added++;
+      }
+      await syncSections(textId.get(x.key), segment(x.source).map(body => ({ body })));
+    }
+    stat.kept = (await rows(`select title from texts where kind = 'source' and source_key is not null and not (source_key = any($1))`, [[...M.texts.keys()]])).map(t => t.title);
+
+    // links between focus points and texts; ones made by hand in the dashboard are not touched
+    const want = new Set();
+    for (const l of M.links.values()) {
+      const f = fpId.get(l.fk), t = textId.get(l.xk);
+      want.add(f + '|' + t);
+      await db.query(`insert into focus_point_texts (focus_point_id, text_id, fields, position, manual) values ($1,$2,$3,$4,false)
+        on conflict (focus_point_id, text_id) do update set fields = excluded.fields, position = excluded.position`, [f, t, l.use, l.position]);
+    }
+    for (const l of await rows('select focus_point_id f, text_id t from focus_point_texts where not manual'))
+      if (!want.has(l.f + '|' + l.t)) await db.query('delete from focus_point_texts where focus_point_id = $1 and text_id = $2', [l.f, l.t]);
+
+    // the website's own wording, one text per topic name and per focus point, translated like any text
+    const siteRefs = new Set(), siteText = new Map((await rows(`select id, site_ref from texts where kind = 'site'`)).map(t => [t.site_ref, t.id]));
+    const site = async (ref, title, parts) => {
+      siteRefs.add(ref);
+      let id = siteText.get(ref);
+      if (id) await db.query('update texts set title = $2 where id = $1', [id, title]);
+      else id = (await rows(`insert into texts (kind, site_ref, tradition, title) values ('site', $1, 'Website wording', $2) returning id`, [ref, title]))[0].id;
+      await syncSections(id, parts.filter(([, body]) => body).map(([label, body]) => ({ label, body })));
+    };
+    for (const name of new Set([...M.topics.values()].map(t => t.name)))
+      await site('topic:' + name, 'Topic: ' + name, [['Topic', name], ...[...M.topics.values()].filter(t => t.name === name && t.sub).map(t => ['Subtopic', t.sub])]);
+    for (const f of M.fps.values())
+      await site('fp:' + fpId.get(f.key), `${f.topic} · ${f.code}: ${f.title}`, [['Focus point title', f.title], ['Long focus point title', f.long], ...f.sig.map(([t, s]) => ['Significance: ' + t, s])]);
+    for (const [ref, id] of siteText) if (!siteRefs.has(ref)) await db.query('delete from texts where id = $1', [id]);
+
+    // initials from the Excel translation tracker
+    let matched = 0;
+    const unmatched = [];
     if (trackerPath) {
-      const key = (code, title) => code.toLowerCase() + '|' + slugify(title);
-      const byKey = new Map();
-      for (const f of fps.values()) (byKey.get(key(f.code, f.title)) || byKey.set(key(f.code, f.title), []).get(key(f.code, f.title))).push(f);
+      const key = (code, title) => code.toLowerCase() + '|' + slugify(title), byKey = new Map();
+      for (const f of M.fps.values()) (byKey.get(key(f.code, f.title)) || byKey.set(key(f.code, f.title), []).get(key(f.code, f.title))).push(f);
       for (const t of readTracker(trackerPath)) {
-        const m = t.focus.match(/^([A-Za-z]*\d+)\s*[:.]\s*(.*)$/);
-        const cands = m ? byKey.get(key(m[1], m[2])) || [] : [];
+        const m = t.focus.match(/^([A-Za-z]*\d+)\s*[:.]\s*(.*)$/), cands = m ? byKey.get(key(m[1], m[2])) || [] : [];
         // the same short title can occur under two topics; use the topic name to pick
         const f = cands.length > 1 ? cands.find(c => slugify(t.topic).startsWith(slugify(c.topic))) : cands[0];
         if (!f) { if (Object.keys(t.legacy).length) unmatched.push(t.topic + ' / ' + t.focus); continue; }
-        await db.query('update focus_points set legacy = $2 where id = $1', [f.id, t.legacy]);
+        await db.query('update focus_points set legacy = $2 where id = $1', [fpId.get(f.key), t.legacy]);
         matched++;
       }
     }
     await db.query('commit');
-    const shared = (await db.query('select count(*)::int n from (select text_id from focus_point_texts group by 1 having count(*) > 1) x')).rows[0].n;
-    console.log(`topics ${topics.size}, focus points ${fps.size}, texts ${texts.size} (${shared} used by more than one focus point), segments ${segCount}, links ${links.size}; website wording: ${siteSegs} sections`);
+
+    const s = stat.sections, shared = (await rows('select count(*)::int n from (select text_id from focus_point_texts group by 1 having count(*) > 1) x'))[0].n;
+    console.log(`topics ${M.topics.size}, focus points ${M.fps.size}, texts ${M.texts.size} (${stat.added} new, ${stat.changed} already here; ${shared} used by more than one focus point), links ${M.links.size}`);
+    console.log(`sections: ${s.same} unchanged, ${s.edited} edited, ${s.added} new, ${s.removed} removed (translations of edited or removed sections are marked "needs update")`);
+    if (stat.fpsGone.length) console.log(`focus points no longer in the sheet, removed: ${stat.fpsGone.join('; ')}`);
+    if (stat.kept.length) console.log(`texts no longer in the sheet, kept with their translations: ${stat.kept.join('; ')}`);
+    if (M.variants.length) console.log(`texts whose rows have different copies of the source (the fullest was used): ${M.variants.join('; ')}`);
     if (trackerPath) console.log(`tracker: ${matched} focus points matched` + (unmatched.length ? `; not in the database (initials kept only in the Excel file): ${unmatched.join('; ')}` : ''));
   } catch (e) {
     await db.query('rollback').catch(() => {});
