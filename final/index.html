@@ -982,6 +982,15 @@ function buildModel(wb){
     }
   });
 
+  // ----- address of each focus point, e.g. "abraham-ibrahim-his-people/f1" -----
+  const slugify = s => String(s).normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
+  const bySlug = {};
+  list.forEach(n=>{
+    let slug = slugify(n.topic+" "+(n.subtopic||"")) + "/" + (slugify(n.fcode) || "m"+n.id);
+    if(bySlug[slug]) slug += "-"+n.id;
+    n.slug = slug; bySlug[slug] = n;
+  });
+
   // ----- topics tree: topic -> subtopic('' bucket) -> nodes -----
   const topicMap = new Map();
   list.forEach(n=>{
@@ -1012,6 +1021,7 @@ function buildModel(wb){
     nodes:list,
     byId:list,
     byKey:Object.fromEntries(list.map(n=>[n.key,n])),
+    bySlug,
     topicMap, surahMap, workMap
   };
 }
@@ -1088,6 +1098,7 @@ function navNode(n){
     <span class="count">${n.antecedents.length+n.bible.length}</span></button>`;
 }
 
+const BASE_TITLE = document.title;
 let lastBrowse = null; // re-renders the boxes view we came from (for the Back button)
 
 function motifBox(n){
@@ -1210,6 +1221,9 @@ function renderNode(id){
   });
   main.scrollTop = 0;
   closeDrawer();
+  // every focus point has its own shareable address
+  if(location.hash !== "#m/"+n.slug) history.pushState(null, "", "#m/"+n.slug);
+  document.title = n.ftitle + " · The Intertextual Qur'an Project";
 }
 
 // an expandable source tile: collapsed shows tradition + title (+ teaser); click reveals all row fields
@@ -1280,7 +1294,11 @@ contentEl.addEventListener("click",e=>{
     head.setAttribute("aria-expanded", String(!open));
     return;
   }
-  if(e.target.closest("#backBtn")){ (lastBrowse||renderDefault)(); return; }
+  if(e.target.closest("#backBtn")){
+    if(location.hash) history.pushState(null,"",location.pathname+location.search);
+    document.title = BASE_TITLE;
+    (lastBrowse||renderDefault)(); return;
+  }
   const box=e.target.closest(".motif-box[data-id], .nav-item[data-id]");
   if(box){ renderNode(box.dataset.id); }
 });
@@ -1329,6 +1347,7 @@ function closeDrawer(){ if(window.innerWidth<=900){ sidebar.classList.remove("op
 /* ---------------- default view ---------------- */
 function renderDefault(){
   lastBrowse = renderDefault;
+  document.title = BASE_TITLE;
   const nNodes=MODEL.nodes.length;
   const nAnt=MODEL.nodes.reduce((s,n)=>s+n.antecedents.length,0);
   const nBib=MODEL.nodes.reduce((s,n)=>s+n.bible.length,0);
@@ -1511,6 +1530,10 @@ function route(){
   resDD.classList.remove("open"); resDD.querySelector("button").setAttribute("aria-expanded","false");
   if(resDD.contains(document.activeElement)) document.activeElement.blur();
   if(PAGES[page]){ showPage(page, anchor); return true; }
+  // "#m/<slug>", or a prebuilt focus-point page that names its own slug
+  const slug = page==="m" ? location.hash.slice(3) : (!location.hash && document.documentElement.dataset.slug);
+  const n = slug && MODEL && MODEL.bySlug[decodeURIComponent(slug)];
+  if(n){ setNav("home"); renderNode(n.id); return true; }
   return false;
 }
 window.addEventListener("hashchange", ()=>{

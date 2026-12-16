@@ -1,0 +1,11 @@
+{
+  "name": "intertextual-quran",
+  "private": true,
+  "scripts": {
+    "serve": "node tools/serve.js final 8800",
+    "check": "node tools/check-site.js http://127.0.0.1:8800/"
+  },
+  "devDependencies": {
+    "playwright-core": "1.57.0"
+  }
+}
