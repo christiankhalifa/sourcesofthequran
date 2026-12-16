@@ -193,8 +193,8 @@ function goalCard() {
   const pct = (list, l) => list.length ? Math.round(list.filter(t => ['approved', 'live'].includes(jobOf(t.id, l.code).status)).length / list.length * 100) : 0;
   const when = new Date(g.date).toLocaleDateString([], { month: 'long', year: 'numeric' });
   return `<div class="card scroll" id="goal"><div class="row between"><h2>Goal: the website in ${g.count} languages by ${esc(when)}</h2>${can('languages') ? '<button class="btn" data-act="editGoal">Edit goal</button>' : ''}</div>
-    <p class="mute">${days > 0 ? days + ' days left' : 'The date has passed'} · ${site.length} of ${g.count} languages chosen · "Ready" means it passed both proofreads and both website checks.</p>
-    ${site.length ? `<table><tr><th>Language</th><th>Website wording</th><th></th><th>Source texts</th><th></th></tr>${site.map(l => `<tr><td><b>${esc(l.name)}</b></td><td><div class="bar"><i style="width:${pct(D.wording, l)}%;background:var(--ok)"></i></div></td><td>${pct(D.wording, l)}%</td><td><div class="bar"><i style="width:${pct(D.sources, l)}%;background:var(--ok)"></i></div></td><td>${pct(D.sources, l)}%</td></tr>`).join('')}</table>`
+    <p class="mute">${days > 0 ? days + ' days left' : 'The date has passed'} · ${site.length + 1} of ${g.count} languages chosen, English included · "Ready" means it passed both proofreads and both website checks.</p>
+    ${site.length ? `<table><tr><th>Language</th><th>Website wording</th><th></th><th>Source texts</th><th></th></tr><tr><td><b>English</b></td><td colspan="4" class="mute">The original, nothing to translate</td></tr>${site.map(l => `<tr><td><b>${esc(l.name)}</b></td><td><div class="bar"><i style="width:${pct(D.wording, l)}%;background:var(--ok)"></i></div></td><td>${pct(D.wording, l)}%</td><td><div class="bar"><i style="width:${pct(D.sources, l)}%;background:var(--ok)"></i></div></td><td>${pct(D.sources, l)}%</td></tr>`).join('')}</table>`
       : `<p>No languages chosen yet.${can('languages') ? ' Use "Edit goal" to pick them.' : ''}</p>`}</div>`;
 }
 

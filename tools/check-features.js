@@ -93,7 +93,7 @@ const check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg
     await open(p, 'overview'); await btn(p, 'Edit goal');
     await p.locator('dialog input[name=site][value=ar]').check(); await p.locator('dialog input[name=site][value=pt]').check(); await save(p);
     const goal = await p.locator('#goal').innerText();
-    check(goal.includes('2 of 10 languages chosen') && goal.includes('Arabic') && goal.includes('Portuguese') && goal.includes('March 2027'), 'the goal shows the chosen website languages and the date');
+    check(goal.includes('3 of 10 languages chosen, English included') && goal.includes('Arabic') && goal.includes('Portuguese') && goal.includes('March 2027'), 'the goal shows the chosen website languages and the date');
 
     // 5. meeting replies
     await open(p, 'team'); await btn(p, 'Schedule');

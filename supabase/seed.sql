@@ -30,3 +30,5 @@ insert into bible_versions (lang, name, year, copyright, permission, online, not
   ('ur', '', '', '', 'unknown', 'no', 'Missing on Bible in Every Language.'),
   ('el', '', '', '', 'unknown', 'no', 'Missing on Bible in Every Language.');
 insert into settings (key, value) values ('site_goal', '{"date": "2027-03-31", "count": 10}');
+-- Mary, 16 Dec 2026: the ten website languages for March are these nine plus English
+update languages set on_website = true where code in ('ar', 'fr', 'de', 'el', 'ms', 'ml', 'pt', 'ru', 'ur');

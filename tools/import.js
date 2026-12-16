@@ -72,22 +72,25 @@ if (args.includes('--test')) {
 function readModel() {
   const wb = XLSX.read(fs.readFileSync(SHEET_FILE), { type: 'buffer', cellDates: false });
   const topics = new Map(), fps = new Map(), texts = new Map(), links = new Map(), variants = [];
+  const addFp = (topic, sub, focus, long = '', quran_refs = '', quran_units = '') => {
+    const tk = topic + '|' + sub, fk = tk + '|' + focus;
+    long = long.replace(/^[A-Za-z]*\d+\s*[:.]\s*/, '');
+    if (!topics.has(tk)) topics.set(tk, { name: topic, sub, position: topics.size });
+    if (fps.has(fk)) { const f = fps.get(fk); f.long ||= long; f.quran_refs ||= quran_refs; f.quran_units ||= quran_units; return f; }
+    const m = focus.match(/^([A-Za-z]*\d+)\s*[:.]\s*(.*)$/);
+    return fps.set(fk, { key: fk, tk, topic, sub, code: m ? m[1] : '', title: m ? m[2] : focus, position: fps.size, sig: [], long, quran_refs, quran_units }).get(fk);
+  };
   for (const sheetName of wb.SheetNames) for (const r of XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { defval: '', raw: false })) {
     // Bible rows have no antecedent title; their reference is the title. Their verses come from
     // each language's own Bible version, so they have no source text to translate.
     const topic = clean(r['Broad Topic']), sub = clean(r['Subtopic']), focus = clean(r['Focus Point']);
     const title = clean(r['Antecedent']) || clean(r['Biblical Reference(s)']) || clean(r['Biblical Unit']);
     const tradition = clean(r['Broad Literary Category']) || sheetName;
-    if (!topic || !focus || !title) continue;
+    if (!topic || !focus) continue;
     const tk = topic + '|' + sub, fk = tk + '|' + focus, xk = tradition + '|' + title;
-    if (!topics.has(tk)) topics.set(tk, { name: topic, sub, position: topics.size });
-    if (!fps.has(fk)) {
-      const m = focus.match(/^([A-Za-z]*\d+)\s*[:.]\s*(.*)$/);
-      fps.set(fk, { key: fk, tk, topic, sub, code: m ? m[1] : '', title: m ? m[2] : focus, position: fps.size, sig: [],
-        long: clean(r['Long Focus Point']).replace(/^[A-Za-z]*\d+\s*[:.]\s*/, ''), quran_refs: clean(r['Qur’anic Reference(s)']), quran_units: clean(r['Qur’anic Unit(s)']) });
-    }
+    addFp(topic, sub, focus, clean(r['Long Focus Point']), clean(r['Qur’anic Reference(s)']), clean(r['Qur’anic Unit(s)']));
     const f = fps.get(fk);
-    f.long = f.long || clean(r['Long Focus Point']).replace(/^[A-Za-z]*\d+\s*[:.]\s*/, '');
+    if (!title) continue;   // a focus point with no texts yet still exists
     // A text used under several focus points is one text. Its rows sometimes carry slightly different or
     // empty copies of the source; the fullest copy is used and the others are listed so Mary can align them.
     const source = clean(r['Source Text']);
@@ -105,7 +108,28 @@ function readModel() {
     if (use.Significance) f.sig.push([title, use.Significance]);
   }
   for (const x of texts.values()) if (x.copies.size > 1) variants.push(x.title);
-  return { topics, fps, texts, links, variants };
+  // The Excel tracker: its initials go on the matching focus point. A focus point that is only in the
+  // tracker (its heading is in neither sheet yet, e.g. Apes) is added, since Mary keeps the tracker's names right.
+  // ponytail: such a focus point is removed again by an import run without the tracker file.
+  const fromTracker = [];
+  let matched = 0;
+  if (trackerPath) {
+    const key = (code, title) => code.toLowerCase() + '|' + slugify(title), byKey = new Map();
+    for (const f of fps.values()) (byKey.get(key(f.code, f.title)) || byKey.set(key(f.code, f.title), []).get(key(f.code, f.title))).push(f);
+    for (const t of readTracker(trackerPath)) {
+      const m = t.focus.match(/^([A-Za-z]*\d+)\s*[:.]\s*(.*)$/), cands = m ? byKey.get(key(m[1], m[2])) || [] : [];
+      // the same short title can occur under two topics; use the topic name to pick
+      let f = cands.length > 1 ? cands.find(c => slugify(t.topic).startsWith(slugify(c.topic))) : cands[0];
+      if (f) matched++;
+      else {
+        const [topic, ...rest] = t.topic.split(' - ');
+        f = addFp(topic.trim(), rest.join(' - ').trim(), t.focus);
+        fromTracker.push(t.topic + ' / ' + t.focus);
+      }
+      f.legacy = t.legacy;
+    }
+  }
+  return { topics, fps, texts, links, variants, matched, fromTracker };
 }
 
 // The tracker has one row per focus point ("F1: Contemplation") under topic rows, and six columns per language.
@@ -224,21 +248,7 @@ function readTracker(file) {
       await site('fp:' + fpId.get(f.key), `${f.topic} · ${f.code}: ${f.title}`, [['Focus point title', f.title], ['Long focus point title', f.long], ...f.sig.map(([t, s]) => ['Significance: ' + t, s])]);
     for (const [ref, id] of siteText) if (!siteRefs.has(ref)) await db.query('delete from texts where id = $1', [id]);
 
-    // initials from the Excel translation tracker
-    let matched = 0;
-    const unmatched = [];
-    if (trackerPath) {
-      const key = (code, title) => code.toLowerCase() + '|' + slugify(title), byKey = new Map();
-      for (const f of M.fps.values()) (byKey.get(key(f.code, f.title)) || byKey.set(key(f.code, f.title), []).get(key(f.code, f.title))).push(f);
-      for (const t of readTracker(trackerPath)) {
-        const m = t.focus.match(/^([A-Za-z]*\d+)\s*[:.]\s*(.*)$/), cands = m ? byKey.get(key(m[1], m[2])) || [] : [];
-        // the same short title can occur under two topics; use the topic name to pick
-        const f = cands.length > 1 ? cands.find(c => slugify(t.topic).startsWith(slugify(c.topic))) : cands[0];
-        if (!f) { if (Object.keys(t.legacy).length) unmatched.push(t.topic + ' / ' + t.focus); continue; }
-        await db.query('update focus_points set legacy = $2 where id = $1', [fpId.get(f.key), t.legacy]);
-        matched++;
-      }
-    }
+    for (const f of M.fps.values()) if (f.legacy) await db.query('update focus_points set legacy = $2 where id = $1', [fpId.get(f.key), f.legacy]);
     await db.query('commit');
 
     const s = stat.sections, shared = (await rows('select count(*)::int n from (select text_id from focus_point_texts group by 1 having count(*) > 1) x'))[0].n;
@@ -247,7 +257,7 @@ function readTracker(file) {
     if (stat.fpsGone.length) console.log(`focus points no longer in the sheet, removed: ${stat.fpsGone.join('; ')}`);
     if (stat.kept.length) console.log(`texts no longer in the sheet, kept with their translations: ${stat.kept.join('; ')}`);
     if (M.variants.length) console.log(`texts whose rows have different copies of the source (the fullest was used): ${M.variants.join('; ')}`);
-    if (trackerPath) console.log(`tracker: ${matched} focus points matched` + (unmatched.length ? `; not in the database (initials kept only in the Excel file): ${unmatched.join('; ')}` : ''));
+    if (trackerPath) console.log(`tracker: ${M.matched} focus points matched` + (M.fromTracker.length ? `; only in the tracker, added: ${M.fromTracker.join('; ')}` : ''));
   } catch (e) {
     await db.query('rollback').catch(() => {});
     throw e;
