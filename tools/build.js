@@ -7,7 +7,7 @@ const ROBOTS = process.env.PUBLIC === "1" ? "" : `<meta name="robots" content="n
 const { chromium } = require('playwright-core');
 const fs = require('fs'), path = require('path'), { spawn } = require('child_process');
 const ROOT = path.join(__dirname, '..'), SRC = path.join(ROOT, 'final'), OUT = path.join(ROOT, 'dist'), PORT = 8811;
-const KEEP = ['index.html', 'quran-data.js', 'bible-data.js', 'xlsx.full.min.js', 'iqp-logo.png', 'IQP_Database (Suha).xlsx'];
+const KEEP = ['index.html', 'quran-data.js', 'bible-data.js', 'xlsx.full.min.js', 'iqp-logo.png', 'IQP_Database (Suha).xlsx', 'translations.js'];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 (async () => {

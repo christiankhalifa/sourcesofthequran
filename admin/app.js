@@ -1,4 +1,6 @@
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.86.0/+esm';
+// supabase.js is the 2.86.0 browser build from npm, kept here so no outside site can change the code this page runs.
+if (self !== top) { document.body.textContent = 'Open the dashboard in its own tab.'; throw Error('framed'); }
+const { createClient } = window.supabase;
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -32,6 +34,9 @@ const pill = s => `<span class="pill s-${s}">${STATUS[s]}</span>`;
 const head = (h, s) => `<h1>${h}</h1><p class="sub">${s}</p>`;
 // Same sentence splitting as tools/import.js.
 const segment = text => String(text || '').trim().split(/\n\s*\n|\r?\n/).flatMap(p => p.trim().split(/(?<=[.!?…][”’"')\]]*)\s+(?=[“‘"'(\[A-Z0-9])/)).map(s => s.trim()).filter(Boolean);
+// The same for a translation in any script: a sentence ends with . ! ? … or the Arabic, Urdu or Indian full stops,
+// and the next one starts with anything but a small Latin letter (so "e.g. this" stays one sentence).
+const sentences = text => String(text || '').trim().split(/\n\s*\n|\r?\n/).flatMap(p => p.trim().split(/(?<=[.!?…؟۔।][”’"')\]»]*)\s+(?=[^\sa-z])/u)).map(s => s.trim()).filter(Boolean);
 // Excel opens UTF-8 CSV correctly with a BOM; the leading quote stops cells being read as formulas.
 function csv(name, rows) {
   const cell = v => { v = String(v ?? ''); if (/^[=+@-]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
@@ -50,13 +55,15 @@ async function load() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return null;
   const uid = session.user.id;
-  const [langs, roles, rolePerms, profiles, userRoles, userLangs, topics, fps, texts, segs, links, jobs, notes, settings] = await Promise.all([
+  const [aal, factors] = await Promise.all([q(sb.auth.mfa.getAuthenticatorAssuranceLevel()), q(sb.auth.mfa.listFactors())]);
+  if (aal.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') return { need2: factors.totp.filter(x => x.status === 'verified') };
+  const [langs, roles, rolePerms, profiles, userRoles, userLangs, topics, fps, texts, segs, links, jobs, notes, settings, away, prayer] = await Promise.all([
     all('languages'), all('roles'), all('role_perms'), all('profiles'), all('user_roles'), all('user_langs'), all('topics'),
     all('focus_points'), all('texts', 'id,kind,tradition,title,version,composed_label,composed_year'), all('segments', 'id,text_id,n'), all('focus_point_texts', 'focus_point_id,text_id,seg_from,seg_to,position'),
-    all('jobs'), q(sb.from('notifications').select('*').eq('user_id', uid).order('id', { ascending: false }).limit(200)), all('settings')]);
+    all('jobs'), q(sb.from('notifications').select('*').eq('user_id', uid).order('id', { ascending: false }).limit(200)), all('settings'), all('away'), all('prayer')]);
   const myRoles = userRoles.filter(r => r.user_id === uid).map(r => r.role);
   const d = {
-    uid, langs, roles, rolePerms, profiles, userRoles, userLangs, topics, fps, texts, links, jobs, notes,
+    uid, email: session.user.email, factors: factors.totp.filter(x => x.status === 'verified'), langs, roles, rolePerms, profiles, userRoles, userLangs, topics, fps, texts, links, jobs, notes,
     me: profiles.find(p => p.id === uid) || { id: uid, name: session.user.email, initials: '' },
     perms: new Set(rolePerms.filter(p => myRoles.includes(p.role)).map(p => p.perm)),
     myRoles, myLangs: userLangs.filter(l => l.user_id === uid && l.level === 'main').map(l => l.lang),
@@ -65,6 +72,7 @@ async function load() {
     topic: Object.fromEntries(topics.map(t => [t.id, t])),
     text: Object.fromEntries(texts.map(t => [t.id, t])),
     person: Object.fromEntries(profiles.map(p => [p.id, p])),
+    prayer, away, help: settings.find(x => x.key === 'help_videos')?.value || {}, sheetReport: settings.find(x => x.key === 'sheet_report')?.value,
     segCount: {}, job: {},
     goal: settings.find(s => s.key === 'site_goal')?.value || { date: '2027-03-31', count: 10 },
   };
@@ -79,6 +87,12 @@ async function load() {
 const can = p => D.perms.has(p);
 const jobOf = (textId, lang) => D.job[textId + '|' + lang] || { text_id: textId, lang, status: 'todo' };
 const ini = id => D.person[id]?.initials || '';
+const avatar = (id, cls = '', attrs = 'aria-hidden="true"') => { const p = D.person[id] || {}, t = esc(p.initials || (p.name || '?').slice(0, 2).toUpperCase()); return p.photo ? `<img class="avatar ${cls}" src="${esc(p.photo)}" alt="" ${attrs}>` : `<span class="avatar ${cls}" ${attrs}>${t}</span>`; };
+// Times are shown in the person's chosen time zone. Dates without a time are left alone, so a due date never slips a day.
+for (const m of ['toLocaleString', 'toLocaleTimeString']) { const orig = Date.prototype[m]; Date.prototype[m] = function (l, o) { const tz = D?.me?.tz; return orig.call(this, l, tz && (!o || o.timeStyle || o.hour) && !o?.timeZone ? { ...o, timeZone: tz } : o); }; }
+const NKINDS = [['assign', 'A text is assigned to me'], ['checks', 'A text is waiting for my check, or ready to publish'], ['mine', 'News on my translations: comments, changes asked, published'], ['tickets', 'Tickets'], ['mentions', 'Someone mentions me'], ['reminders', 'Reminders about due and stuck texts'], ['team', 'Announcements and the weekly summary']];
+let installEvt = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
 const pname = id => D.person[id]?.name || 'Someone';
 const topicName = t => t.name + (t.subtopic ? ' – ' + t.subtopic : '');
 const langName = l => D.lang[l]?.name || l;
@@ -110,10 +124,14 @@ function queue(kind) {
 // ---------- pages ----------
 const PAGES = {
   overview: ['Overview', () => can('overview')],
+  mine: ['My work', () => D.myRoles.length > 0],
   tracker: ['Translation tracker', () => can('overview') || can('translate') || can('proofread')],
   texts: ['Texts', () => can('english') || can('overview')],
   wording: ['Website wording', () => can('english') || can('overview') || can('translate')],
   manuscripts: ['Manuscripts', () => can('english') || can('overview')],
+  timeline: ['Timeline', () => D.myRoles.length > 0],
+  links: ['Connections', () => D.myRoles.length > 0],
+  sheet: ['Sheet check', () => can('english') || can('overview')],
   sets: ['Sets of texts', () => can('assign') || can('translate') || can('overview')],
   translate: ['Translate', () => can('translate')],
   proofread: ['Proofread', () => can('proofread')],
@@ -123,10 +141,15 @@ const PAGES = {
   bibles: ['Bible versions', () => D.myRoles.length > 0],
   sheets: ['Spreadsheets', () => can('sheets')],
   team: ['Team and meetings', () => D.myRoles.length > 0],
+  map: ['Our team', () => D.myRoles.length > 0],
+  brief: ['Meeting page', () => can('overview')],
   reports: ['Reports', () => can('overview')],
   log: ['Activity log', () => can('log')],
   people: ['People and roles', () => can('people') || can('roles')],
+  search: ['Search', () => D.myRoles.length > 0],
   notes: ['Notifications', () => true],
+  help: ['Help', () => true],
+  account: ['Your account', () => true],
 };
 
 function shell(html) {
@@ -138,17 +161,21 @@ function shell(html) {
     publish: can('publish') ? D.jobs.filter(j => j.status === 'approved').length : 0,
   };
   const page = location.hash.slice(1).split('/')[0] || '';
-  const nav = Object.entries(PAGES).filter(([, p]) => p[1]()).map(([k, p]) =>
-    `<a href="#${k}" class="navl ${page === k ? 'on' : ''}" ${page === k ? 'aria-current="page"' : ''} title="${p[0]}">${icon(k)}<span class="lbl">${p[0]}</span>${n[k] ? `<span class="count">${n[k]}</span>` : ''}</a>`).join('');
+  const link = k => `<a href="#${k}" class="navl ${page === k ? 'on' : ''}" ${page === k ? 'aria-current="page"' : ''} title="${PAGES[k][0]}">${icon(k)}<span class="lbl">${PAGES[k][0]}</span>${n[k] ? `<span class="count">${n[k]}</span>` : ''}</a>`;
+  const named = new Set(GROUPS.flatMap(g => g[1])), shut = ui.shut || {}, isMini = localStorage.getItem('iqp-mini') === '1';
+  const nav = GROUPS.map(([g, ks], gi) => { const mine = [...ks, ...(gi === GROUPS.length - 1 ? Object.keys(PAGES).filter(k => !named.has(k) && !['search', 'account', 'notes', 'help'].includes(k)) : [])].filter(k => PAGES[k]?.[1]()); if (!mine.length) return '';
+    const sum = mine.reduce((a, k) => a + (n[k] || 0), 0);
+    return g ? `<details class="navgrp" data-g="${g}" ${isMini || !shut[g] || mine.includes(page) ? 'open' : ''}><summary>${g}${sum ? `<span class="count">${sum}</span>` : ''}</summary>${mine.map(link).join('')}</details>` : mine.map(link).join(''); }).join('');
   const roleNames = D.myRoles.map(r => D.roles.find(x => x.key === r)?.name || r).join(', ') || 'No role yet';
   const langs = !D.myLangs.length ? '' : D.myLangs.length === D.langs.length ? 'all languages' : D.myLangs.map(langName).join(', ');
   const mini = localStorage.getItem('iqp-mini') === '1';
-  $('#root').innerHTML = `<div class="app ${mini ? 'mini' : ''}"><aside><div class="brand"><img src="../final/iqp-logo.png" alt=""><span class="lbl">Intertextual<br>Qur'an Project</span></div>
+  const menuAt = $('nav[aria-label=Main]')?.scrollTop || 0;
+  $('#root').innerHTML = `<button class="skip">Skip to the page</button><div class="app ${mini ? 'mini' : ''}"><aside><div class="brand"><img src="../final/iqp-logo.png" alt=""><span class="lbl">Intertextual<br>Qur'an Project</span></div>
     <button class="collapse" data-act="mini" aria-label="${mini ? 'Expand' : 'Collapse'} the menu" title="${mini ? 'Expand' : 'Collapse'} the menu" aria-expanded="${!mini}">${icon('chev')}</button>
-    <nav aria-label="Main">${nav}</nav>
-    <button class="navl out" data-act="signout" title="Sign out">${icon('out')}<span class="lbl">Sign out</span></button></aside>
+    <nav aria-label="Main">${nav}<div class="navend"><a href="#help" class="navl ${page === 'help' ? 'on' : ''}" title="Help">${icon('help')}<span class="lbl">Help</span></a><button class="navl" data-act="signout" title="Sign out">${icon('out')}<span class="lbl">Sign out</span></button></div></nav>
+    <div class="me"><a class="mecard ${page === 'account' ? 'on' : ''}" href="#account" title="Your account">${avatar(D.uid)}<span class="lbl"><b>${esc(D.me.name)}</b><span class="mute">${esc(roleNames)}${langs ? ' · ' + esc(langs) : ''}</span></span></a></div></aside>
     <div class="scrim" data-act="drawer" aria-hidden="true"></div>
-    <div><header><button class="menu-btn" data-act="drawer" aria-label="Open the menu" aria-expanded="false">${icon('menu')}</button><span class="avatar" aria-hidden="true">${esc(D.me.initials || D.me.name.slice(0, 2).toUpperCase())}</span><span><b>${esc(D.me.name)}</b><br><span class="mute">${esc(roleNames)}${langs ? ' · ' + esc(langs) : ''}</span></span></header><main id="main" data-page="${esc(location.hash.slice(1))}">${html}</main></div></div>`;
+    <div><header><button class="menu-btn" data-act="drawer" aria-label="Open the menu" aria-expanded="false">${icon('menu')}</button><input type="search" id="hq" class="hq" placeholder="Search texts, translations, connections, tickets" aria-label="Search everything" value="${page === 'search' ? esc(ui.sq || '') : ''}"><span id="online" class="online"></span><a class="bell ${page === 'notes' ? 'on' : ''}" href="#notes" title="Notifications" aria-label="Notifications${n.notes ? ', ' + n.notes + ' unread' : ''}">${icon('notes')}${n.notes ? `<span class="count">${n.notes}</span>` : ''}</a></header><main id="main" data-page="${esc(location.hash.slice(1))}">${nudge()}${html}</main></div></div>`;
   // On phones, short tables turn into one card per row; each cell gets its column name as a label.
   for (const t of document.querySelectorAll("main .card > table")) {
     const heads = [...(t.rows[0]?.cells || [])];
@@ -156,6 +183,28 @@ function shell(html) {
     t.classList.add("stack");
     for (const r of [...t.rows].slice(1)) [...r.cells].forEach((c, i) => c.dataset.label = heads[i]?.textContent.trim() || "");
   }
+  const main = $('#main'), cards = [...main.querySelectorAll(':scope > .card, :scope > .two > .card')].map(c => [c, c.querySelector(':scope > h2, :scope > .row > h2, :scope > summary, :scope > details > summary')]).filter(x => x[1]);
+  if (cards.length >= 5) {
+    const bar = document.createElement('nav'); bar.className = 'jump'; bar.setAttribute('aria-label', 'On this page');
+    cards.forEach(([c, h]) => { const b = document.createElement('button'); b.textContent = [...h.childNodes].filter(x => x.nodeType === 3).map(x => x.textContent).join('').trim() || h.textContent.trim(); b.onclick = () => c.scrollIntoView({ behavior: 'smooth', block: 'start' }); bar.append(b); });
+    (main.querySelector(':scope > .pick, :scope > .sub') || main.firstElementChild).after(bar);
+  }
+  for (const t of main.querySelectorAll('.card table')) {
+    if (t.rows.length < 60 || t.closest('.grid, .sheet')) continue;
+    t.classList.add('long'); const b = document.createElement('button'); b.className = 'btn more'; b.textContent = `Show all ${t.rows.length - 1}`; b.onclick = () => { t.classList.remove('long'); b.remove(); }; t.after(b);
+  }
+  const menu = $('nav[aria-label=Main]'), cur = menu.querySelector('.navl.on'); menu.scrollTop = menuAt;
+  if (cur) { const a = cur.getBoundingClientRect(), b = menu.getBoundingClientRect(); if (a.top < b.top || a.bottom > b.bottom) cur.scrollIntoView({ block: 'nearest' }); }
+  $('.skip').onclick = () => { main.tabIndex = -1; main.focus(); };
+  paintOnline();
+}
+
+function nudge() {
+  if (can('accounts') && !D.factors.length) return '<div class="note"><b>Admins need two-step sign-in.</b> It keeps the whole team safe if your password leaks. <button class="btn p" data-act="mfaOn">Set it up</button></div>';
+  let seen = '1'; try { seen = localStorage.getItem('iqp-welcomed-' + D.uid); } catch { }
+  if (!D.me.own_password) return '<div class="note"><b>You are still using the password you were given.</b> Choose your own so only you know it. <a class="btn p" href="#account">Change password</a></div>';
+  if (!seen && D.myRoles.length && !location.hash.startsWith('#help')) return '<div class="note"><b>New here?</b> The Help page shows how the dashboard works in a few minutes. <a class="btn p" href="#help">Open Help</a></div>';
+  return '';
 }
 
 // Outline icons, 24px grid (shapes after Lucide, ISC licence).
@@ -178,6 +227,14 @@ const ICONS = {
   manuscripts: '<path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v3h4"/><path d="M19 17V5a2 2 0 0 0-2-2H4M14 8h-4M15 12h-5"/>',
   sets: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
   bibles: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2zM22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  mine: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  sheet: '<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>',
+  map: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/>',
+  timeline: '<path d="M3 12h18M7 12V7M12 12v6M17 12V5"/><circle cx="7" cy="6" r="1.5"/><circle cx="12" cy="19" r="1.5"/><circle cx="17" cy="4" r="1.5"/>',
+  links: '<circle cx="5" cy="6" r="2"/><circle cx="5" cy="18" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 6c6 0 6 6 10 6M7 18c6 0 6-6 10-6"/>',
+  brief: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>',
   chev: '<path d="m15 18-6-6 6-6"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
@@ -198,7 +255,10 @@ function goalCard() {
       : `<p>No languages chosen yet.${can('languages') ? ' Use "Edit goal" to pick them.' : ''}</p>`}</div>`;
 }
 
-V.overview = () => {
+const logRows = rows => rows.map(x => `<div class="comment row between"><span><b>${esc(pname(x.actor))}</b> ${esc(x.body)}</span><span class="mute">${new Date(x.created_at).toLocaleString()}</span></div>`).join('') || 'Nothing yet.';
+V.overview = async () => {
+  const recent = can('log') ? await q(sb.from('activity').select('*').order('id', { ascending: false }).limit(6)) : null;
+  const stats = can('overview') ? await q(sb.rpc('person_stats')) : [];
   const ls = visibleLangs(), total = D.sources.length;
   const count = (l, ...s) => D.sources.filter(t => s.includes(jobOf(t.id, l).status)).length;
   const sum = (...s) => ls.reduce((a, l) => a + count(l, ...s), 0);
@@ -208,7 +268,8 @@ V.overview = () => {
       <td>${count(l, 'live')} of ${total}</td><td>${count(l, 'pr1', 'pr2', 'web1', 'web2') || ''}</td><td>${count(l, 'outdated') ? `<span class="pill s-outdated">${count(l, 'outdated')}</span>` : ''}</td></tr>`;
   }).join('');
   return head('Overview', `${D.fps.length} focus points and ${D.texts.filter(t => t.kind === 'source').length} source texts, ${total} of which have English text to translate, plus ${D.wording.length} pieces of website wording.`) +
-    goalCard() + `<div class="stats"><div><b>${sum('live')}</b>live on the website</div><div><b>${sum('approved')}</b>ready to publish</div><div><b>${sum('pr1', 'pr2', 'web1', 'web2')}</b>being checked</div><div><b>${sum('translating')}</b>in translation</div><div><b>${sum('outdated')}</b>need an update</div></div>
+    goalCard() + milestoneCard(stats) + forecastCard() + `<div class="stats"><div><b>${sum('live')}</b>live on the website</div><div><b>${sum('approved')}</b>ready to publish</div><div><b>${sum('pr1', 'pr2', 'web1', 'web2')}</b>being checked</div><div><b>${sum('translating')}</b>in translation</div><div><b>${sum('outdated')}</b>need an update</div></div>
+    ${recent ? `<div class="card" id="recent"><div class="row between"><h2>Live activity</h2><a href="#log">See everything</a></div>${logRows(recent)}</div>` : ''}
     <div class="card scroll"><h2>Source texts by language</h2><table><tr><th>Language</th><th>Progress</th><th>Live</th><th>Being checked</th><th>Needs update</th></tr>${rows}</table>
     <p class="mute">Green: ready or live. Purple: being checked. Blue: in translation. Amber: needs update.</p></div>`;
 };
@@ -293,12 +354,13 @@ V.sets = async () => {
   D.sets = sets.sort((a, b) => b.id - a.id); D.setItems = items;
   const lang = D.lang[ui.lang] ? ui.lang : (D.myLangs[0] || 'ar');
   const show = E || can('overview') ? D.sets : D.sets.filter(s => s.status === 'sent' || s.status === 'done');
+  const size = Object.fromEntries((await q(sb.rpc('text_sizes'))).map(x => [x.text_id, x])), sum = (ts, k) => ts.reduce((a, t) => a + (size[t.id]?.[k] || 0), 0);
   return head('Sets of texts', 'Texts go out to the translators in sets. Each set says what it is waiting for, so everyone can see why the next one has not gone out yet.') +
     `<div class="row" style="margin-bottom:14px">${E ? '<button class="btn p" data-act="editSet">New set</button>' : ''}${langSelect('lang', lang)}</div>` +
     (show.map(s => { const ts = items.filter(i => i.set_id === s.id).map(i => D.text[i.text_id]).filter(Boolean), done = ts.filter(t => ['approved', 'live'].includes(jobOf(t.id, lang).status)).length;
-      return `<div class="card"><div class="row between"><h2>${esc(s.name)} <span class="pill ${s.status === 'waiting' ? 's-outdated' : s.status === 'sent' ? 's-translating' : s.status === 'done' ? 's-live' : ''}">${SETSTAT[s.status]}</span></h2>${E ? `<div class="row"><button class="btn" data-act="setAdd" data-v="${s.id}">Add text</button><button class="btn" data-act="editSet" data-v="${s.id}">Edit</button></div>` : ''}</div>
+      return `<div class="card"><div class="row between"><h2>${esc(s.name)} <span class="pill ${s.status === 'waiting' ? 's-outdated' : s.status === 'sent' ? 's-translating' : s.status === 'done' ? 's-live' : ''}">${SETSTAT[s.status]}</span></h2>${E ? `<div class="row"><button class="btn" data-act="setAdd" data-v="${s.id}">Add text</button><button class="btn" data-act="word" data-s="${s.id}" data-l="${lang}" data-pack="1">Translator pack</button><button class="btn" data-act="assignSet" data-v="${s.id}" data-l="${lang}">Assign the whole set</button><button class="btn" data-act="editSet" data-v="${s.id}">Edit</button></div>` : ''}</div>
         ${s.status === 'waiting' && s.waiting_on ? `<div class="note"><b>Waiting for:</b> ${esc(s.waiting_on)}</div>` : ''}
-        <p class="mute">${ts.length} texts · ${done} ready in ${esc(langName(lang))}${s.due ? ' · due ' + esc(s.due) : ''}</p>
+        <p class="mute">${ts.length} texts · ${sum(ts, 'sentences')} sentences · ${sum(ts, 'words').toLocaleString()} words · ${done} ready in ${esc(langName(lang))}${s.due ? ' · due ' + esc(s.due) : ''}${ts.some(t => D.segCount[t.id]) ? ` · <button class="x" data-act="word" data-s="${s.id}" data-l="${lang}">Download for Word</button>` : ''}</p>
         ${ts.map(t => `<div class="row between comment"><a href="#text/${t.id}/${lang}">${esc(t.title)}</a><span class="row">${D.segCount[t.id] ? pill(jobOf(t.id, lang).status) : '<span class="mute">no English text yet</span>'}${E ? `<button class="x" data-act="setRemove" data-v="${s.id}" data-l="${t.id}">Remove</button>` : ''}</span></div>`).join('') || '<p class="mute">No texts in this set yet.</p>'}</div>`; }).join('') || '<div class="card">No sets yet.</div>');
 };
 
@@ -330,27 +392,84 @@ V.translate = async () => {
 V.proofread = () => head('Proofread', 'Every text gets two proofreads and two website checks, each by a different person. You cannot check your own translation.') + jobTable(queue('proofread'), 'Review', 'Nothing is waiting for you right now.');
 V.publish = () => head('Publish', 'These passed all four checks. Nothing reaches the website until it is published here.') + jobTable(queue('publish'), 'Review and publish', 'Nothing is ready to publish right now.');
 
+// Text with Tom's italics: ranges [[from, to], ...] into the plain text.
+const itx = (s, r) => { s = String(s ?? ''); let o = '', at = 0; for (const [a, b] of [...(r || [])].sort((x, y) => x[0] - y[0])) { if (a < at) continue; o += esc(s.slice(at, a)) + '<em>' + esc(s.slice(a, b)) + '</em>'; at = b; } return o + esc(s.slice(at)); };
+// Glossary terms in a piece of English, with the agreed word in this language (the Glossary sheet's column of that name).
+function glossaryFor(gl, lang) {
+  const s = gl[0]; if (!s) return () => [];
+  const en = s.cols.findIndex(c => /^english$/i.test(String(c).trim())), tr = s.cols.findIndex(c => String(c).trim().toLowerCase() === langName(lang).toLowerCase()), note = s.cols.findIndex(c => /^note/i.test(String(c).trim()));
+  if (en < 0 || tr < 0) return () => [];
+  const terms = s.rows.filter(r => String(r[en] ?? '').trim() && String(r[tr] ?? '').trim()).map(r => ({ en: String(r[en]).trim(), tr: String(r[tr]).trim(), note: note < 0 ? '' : String(r[note] ?? '').trim() }))
+    .map(t => ({ ...t, re: new RegExp('(^|[^\\p{L}])' + t.en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=$|[^\\p{L}])', 'iu') }));
+  return body => terms.filter(t => t.re.test(body));
+}
+// What changed between two versions, word by word.
+function diff(a, b) {
+  const x = a.split(/(\s+)/), y = b.split(/(\s+)/), n = x.length, m = y.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = x[i] === y[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  let o = '', i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { o += esc(x[i]); i++; j++; }
+    else if (j < m && (i === n || L[i][j + 1] >= L[i + 1][j])) o += '<ins>' + esc(y[j++]) + '</ins>';
+    else o += '<del>' + esc(x[i++]) + '</del>';
+  }
+  return o;
+}
+// Typing is kept in the browser as it happens, so a dropped connection or a closed tab loses nothing.
+const draftKey = (seg, lang) => `iqp-draft-${seg}-${lang}`;
+const draft = (seg, lang) => { try { return localStorage.getItem(draftKey(seg, lang)); } catch { return null; } };
+const clearDrafts = lang => document.querySelectorAll('textarea[data-seg]').forEach(t => { try { localStorage.removeItem(draftKey(t.dataset.seg, lang)); } catch { } });
+// Numbers written in the English that are not in the translation. Arabic, Persian and Indian digits count as the same numbers.
+const ZERO = [0x660, 0x6f0, 0x966, 0x9e6, 0xbe6, 0xd66];
+const western = t => String(t).replace(/[\u0660-\u0669\u06f0-\u06f9\u0966-\u096f\u09e6-\u09ef\u0be6-\u0bef\u0d66-\u0d6f]/g, c => c.charCodeAt(0) - ZERO.find(z => c.charCodeAt(0) >= z && c.charCodeAt(0) <= z + 9));
+function numbersMissing(en, tr) {
+  const have = western(tr).match(/\d+/g) || [], out = [];
+  for (const n of en.match(/\d+/g) || []) { const i = have.indexOf(n); if (i < 0) out.push(n); else have.splice(i, 1); }
+  return out;
+}
+// Bible references written in a sentence, e.g. "1 Kings 5:11" or "Gen. 1:26–27".
+const BOOKS = 'Genesis|Gen|Exodus|Exod?|Leviticus|Lev|Numbers|Num|Deuteronomy|Deut|Joshua|Josh|Judges|Judg|Ruth|Samuel|Sam|Kings|Kgs|Chronicles|Chr|Ezra|Nehemiah|Neh|Esther|Job|Psalms?|Ps|Proverbs|Prov|Ecclesiastes|Eccl|Song of Songs|Isaiah|Isa|Jeremiah|Jer|Lamentations|Lam|Ezekiel|Ezek|Daniel|Dan|Hosea|Joel|Amos|Obadiah|Jonah|Micah|Nahum|Habakkuk|Zephaniah|Haggai|Zechariah|Zech|Malachi|Mal|Matthew|Matt|Mark|Luke|John|Acts|Romans|Rom|Corinthians|Cor|Galatians|Gal|Ephesians|Eph|Philippians|Phil|Colossians|Col|Thessalonians|Thess|Timothy|Tim|Titus|Philemon|Hebrews|Heb|James|Peter|Pet|Jude|Revelation|Rev';
+const BIBLE_RE = new RegExp('(?:(?:[1-3]|I{1,3}) )?(?:' + BOOKS + ')\\.? \\d+:\\d+(?:[–-]\\d+)?', 'g');
+const bibleRefs = t => [...new Set(String(t).match(BIBLE_RE) || [])];
+const today = () => new Date().toISOString().slice(0, 10);
+const awayOn = (u, day) => D.away.find(a => a.user_id === u && a.from_day <= day && a.to_day >= day);
+const earlierKey = (id, lang) => `iqp-earlier-${id}-${lang}`;
+
 V.text = async (id, lang) => {
   const t = D.text[id];
   if (!t) return '<p>That text does not exist.</p>';
   lang = D.lang[lang] ? lang : (D.myLangs[0] || 'ar');
   const j = jobOf(t.id, lang), mine = D.myLangs.includes(lang);
   const site = t.kind === 'site';
-  const [segs, trs, comments, full, mss] = await Promise.all([
-    q(sb.from('segments').select('id,n,body,label').eq('text_id', id).order('n')),
-    q(sb.from('segment_translations').select('*').eq('lang', lang).in('segment_id', (await q(sb.from('segments').select('id').eq('text_id', id))).map(s => s.id))),
+  const segIds = (await q(sb.from('segments').select('id').eq('text_id', id))).map(s => s.id);
+  const [segs, trs, comments, full, mss, versions, gl, clash, reps, cmp, bible] = await Promise.all([
+    q(sb.from('segments').select('id,n,body,label,italics').eq('text_id', id).order('n')),
+    q(sb.from('segment_translations').select('*').eq('lang', lang).in('segment_id', segIds)),
     j.id ? q(sb.from('job_comments').select('*').eq('job_id', j.id).order('id')) : [],
-    q(sb.from('texts').select('fields,refs').eq('id', id).single()),
-    q(sb.from('manuscripts').select('*').eq('text_id', id))]);
+    q(sb.from('texts').select('fields,refs,title_italics').eq('id', id).single()),
+    q(sb.from('manuscripts').select('*').eq('text_id', id)),
+    q(sb.from('translation_versions').select('id,segment_id,body,author,created_at').eq('lang', lang).in('segment_id', segIds).order('id', { ascending: false })),
+    q(sb.from('sheets').select('cols,rows').ilike('name', 'glossary').limit(1)),
+    q(sb.rpc('clashes', { t: id, l: lang })),
+    q(sb.rpc('repeats', { t: id, l: lang })),
+    ui.cmp && ui.cmp !== lang && D.lang[ui.cmp] ? q(sb.from('segment_translations').select('segment_id,body').eq('lang', ui.cmp).in('segment_id', segIds)) : [],
+    q(sb.from('bible_versions').select('name,link').eq('lang', lang).maybeSingle())]);
+  const rp = Object.fromEntries(reps.map(r => [r.segment_id, r])), other = Object.fromEntries(cmp.map(c => [c.segment_id, c.body]));
   const tr = Object.fromEntries(trs.map(x => [x.segment_id, x]));
   const editing = can('translate') && mine && ['todo', 'translating', 'outdated'].includes(j.status);
   const checking = can('proofread') && mine && ['pr1', 'pr2', 'web1', 'web2'].includes(j.status), block = checking ? proofBlock(j) : '';
+  const sorts = mine && (can('translate') || can('proofread'));
   const rtl = D.lang[lang].rtl ? 'rtl' : '';
   const flow = ['translating', 'pr1', 'pr2', 'web1', 'web2', 'approved', 'live'], at = Math.max(0, flow.indexOf(j.status === 'outdated' ? 'translating' : j.status));
-  const uses = textFps(t.id);
-  const f = full.fields || {};
-  return `<a class="btn" href="javascript:history.back()" style="margin-bottom:16px">Back</a>
-    ${head(esc(t.title), `${esc(t.tradition)} · English version ${t.version} · <label>Language <select id="tlang" data-v="${t.id}">${D.langs.map(l => `<option value="${l.code}" ${l.code === lang ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label> ${pill(j.status)}`)}
+  const uses = textFps(t.id), f = full.fields || {}, terms = glossaryFor(gl, lang);
+  D.versions = versions; D.tr = tr;
+  const drafts = editing ? Object.fromEntries(segs.map(s => [s.id, draft(s.id, lang)]).filter(([id, v]) => v != null && v !== (tr[id]?.body || ''))) : {};
+  const notes = D.lang[lang].notes, canNotes = can('assign') && mine;
+  const byseg = id => comments.filter(c => c.segment_id === id), general = comments.filter(c => !c.segment_id), open = comments.filter(c => c.segment_id && !c.sorted_by).length;
+  const comment = c => `<div class="comment ${c.sorted_by ? 'done' : ''}"><b>${esc(pname(c.author))}</b> <span class="mute">${new Date(c.created_at).toLocaleString()}</span>${c.segment_id && c.sorted_by ? ` <span class="pill s-live">Sorted by ${esc(pname(c.sorted_by))}</span>` : ''}<br>${esc(c.body)}${c.proposal ? `<div class="gl"><b>Suggested wording${c.accepted ? ' (accepted)' : ''}:</b><div class="src ${rtl}" dir="auto">${c.accepted || !tr[c.segment_id] ? esc(c.proposal) : diff(tr[c.segment_id].body, c.proposal)}</div>${!c.sorted_by && can('translate') && mine && c.author !== D.uid && j.status !== 'live' ? `<button class="btn p" data-act="acceptProposal" data-v="${c.id}" style="margin-top:6px">Use this wording</button>` : ''}</div>` : ''}${c.segment_id && sorts ? `<br><button class="x" data-act="sortComment" data-v="${c.id}" data-l="${c.sorted_by ? '' : '1'}">${c.sorted_by ? 'Reopen' : 'Mark as sorted'}</button>` : ''}</div>`;
+  let earlier = ''; try { earlier = sessionStorage.getItem(earlierKey(id, lang)) || ''; } catch { }
+  return `<button class="btn" data-act="back" style="margin-bottom:16px">Back</button>
+    ${head(itx(t.title, full.title_italics), `${esc(t.tradition)} · English version ${t.version}`)}<div class="row pick"><label>Language <select id="tlang" data-v="${t.id}">${D.langs.map(l => `<option value="${l.code}" ${l.code === lang ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label><label>Compare with <select id="cmp"><option value="">Nothing</option>${D.langs.filter(l => l.code !== lang).map(l => `<option value="${l.code}" ${l.code === ui.cmp ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>${pill(j.status)}</div>
     <ol class="steps">${flow.map((s, i) => `<li class="${i < at || j.status === 'live' ? 'done' : i === at && j.status !== 'todo' ? 'now' : ''}">${s === 'translating' ? 'Translate' : s === 'approved' ? 'Publish' : STATUS[s]}</li>`).join('')}</ol>
     ${site ? '<div class="note">This is the website\'s own wording, not a source text. Each piece is labelled with where it appears on the site.</div>' : `<div class="card" id="refs"><div class="row between"><h2>Date and references</h2>${can('english') ? `<button class="btn" data-act="editRefs" data-v="${t.id}">Edit</button>` : ''}</div>
     <table><tr><th style="width:30%">Presumed composition date</th><td>${t.composed_label ? esc(t.composed_label) + (t.composed_year != null ? ` <span class="mute">(about ${yearLabel(t.composed_year)}, used for timelines)</span>` : '') : '<span class="mute">Not set</span>'}</td></tr>
@@ -358,22 +477,35 @@ V.text = async (id, lang) => {
     ${mss.length ? `<p style="margin-top:12px"><b>Manuscripts:</b> ${mss.map(m => `${esc(m.name)}${m.shelf_mark ? ' (' + esc(m.shelf_mark) + ')' : ''} <span class="pill ${m.dating === 'needs' ? 's-outdated' : ''}">${DATING[m.dating]}</span>${m.translate_this ? ' <span class="pill s-live">We translate this one</span>' : ''}`).join(' · ')} <a href="#manuscripts">All manuscripts</a></p>` : ''}</div>`}
     ${j.status === 'outdated' ? '<div class="note"><b>The English changed after this was translated.</b> The sections that changed show the old English above the translation.</div>' : ''}
     ${block ? `<div class="note">${block}</div>` : ''}
-    <div class="card"><div class="row between"><h2>Sections</h2><span class="row">${can('english') ? `<button class="btn" data-act="editEnglish" data-v="${t.id}">Edit English</button>` : ''}</span></div>
+    ${open ? `<div class="note"><b>${open} comment${open > 1 ? 's' : ''} on sections still open.</b> They are shown under the section they are about.</div>` : ''}
+    ${earlier && editing ? `<div class="card"><div class="row between"><h2>Earlier translation</h2><button class="x" data-act="dropEarlier" data-v="${id}" data-l="${lang}">Remove</button></div><p class="mute">It has a different number of sentences from the English, so it was not split into sections. Copy each part into its section below.</p><div class="src ${rtl}" dir="auto" style="white-space:pre-wrap">${esc(earlier)}</div></div>` : ''}
+    ${Object.keys(drafts).length ? '<div class="note"><b>Typing from last time was put back.</b> It was not saved yet. Check it, then press Save draft.</div>' : ''}
+    ${notes || canNotes ? `<details class="card" ${notes && (editing || checking) ? 'open' : ''}><summary>Notes for ${esc(langName(lang))}</summary><div class="src" dir="auto" style="white-space:pre-wrap;margin-top:10px">${notes ? esc(notes) : '<span class="mute">No notes yet. Agreed spellings, tone and style for this language go here.</span>'}</div>${canNotes ? `<button class="btn" data-act="langNotes" data-l="${lang}" style="margin-top:10px">Edit notes</button>` : ''}${D.lang[lang].checklist ? `<p style="margin-top:14px"><b>Before approving, proofreaders confirm:</b></p><ul>${D.lang[lang].checklist.split('\n').filter(x => x.trim()).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}${canNotes ? `<button class="btn" data-act="langChecklist" data-l="${lang}" style="margin-top:10px">Edit approval checklist</button>` : ''}</details>` : ''}
+    ${ui.read ? `<div class="card reading"><div class="row between"><h2>Reading view</h2><span class="mute">Hold the pointer over a sentence to see its other half.</span></div><div class="two"><div>${segs.map(x => `<span title="${esc(tr[x.id]?.body || '')}">${itx(x.body, x.italics)}</span>`).join(' ')}</div><div class="${rtl}" dir="auto">${segs.map(x => tr[x.id]?.body ? `<span title="${esc(x.body)}">${esc(tr[x.id].body)}</span>` : '<span class="mute">[not translated]</span>').join(' ')}</div></div></div>` : ''}
+    <div class="card"><div class="row between"><h2>Sections</h2><span class="row"><button class="btn" data-act="reading" aria-pressed="${!!ui.read}">${ui.read ? 'Hide reading view' : 'Reading view'}</button><button class="btn" data-act="print">Print</button>${j.id && (can('assign') || can('publish')) && mine && Object.keys(tr).length ? `<button class="btn" data-act="share" data-v="${j.id}">Share to read</button>` : ''}${segs.length ? `<button class="btn" data-act="word" data-v="${t.id}" data-l="${lang}">Download for Word</button>` : ''}${editing && segs.length ? `<button class="btn" data-act="pasteOld" data-v="${t.id}" data-l="${lang}">Paste an earlier translation</button>` : ''}${!site && segs.length ? `<button class="btn" data-act="preview" data-v="${t.id}" data-l="${lang}">Preview on the website</button>` : ''}${can('english') ? `<button class="btn" data-act="editEnglish" data-v="${t.id}">Edit English</button>` : ''}</span></div>
     <div class="seg mute" style="border-top:0"><span></span><b>English</b><b>${esc(langName(lang))}</b></div>
-    ${segs.map(s => { const x = tr[s.id], changed = x && x.source_body !== s.body; return `<div class="seg"><span class="num">${s.n}</span><div class="src" data-label="English">${s.label ? `<span class="pill">${esc(s.label)}</span><br>` : ''}${esc(s.body)}</div><div data-label="${esc(langName(lang))}">
+    ${segs.map(s => { const x = tr[s.id], changed = x && x.source_body !== s.body, vs = versions.filter(v => v.segment_id === s.id), g = terms(s.body), sc = byseg(s.id), fromRep = editing && drafts[s.id] == null && !x?.body && rp[s.id], val = drafts[s.id] ?? (x?.body || (fromRep ? fromRep.body : '')), refs = site ? [] : bibleRefs(s.body), miss = val.trim() ? g.filter(k => !val.includes(k.tr)) : [], nums = val.trim() ? numbersMissing(s.body, val) : [], cl = clash.filter(c => c.segment_id === s.id).slice(0, 2); return `<div class="seg" id="s-${s.id}"><span class="num">${s.n}</span><div class="src" data-label="English">${s.label ? `<span class="pill">${esc(s.label)}</span><br>` : ''}${itx(s.body, s.italics)}
+      ${g.length ? `<div class="gl"><b>Glossary:</b> ${g.map(x => `${esc(x.en)} → <span dir="auto">${esc(x.tr)}</span>${x.note ? ` <span class="mute">(${esc(x.note)})</span>` : ''}`).join(' · ')}</div>` : ''}${other[s.id] ? `<div class="cmp"><b>${esc(langName(ui.cmp))}:</b> <span dir="auto">${esc(other[s.id])}</span></div>` : ''}${refs.length ? `<div class="gl"><b>Bible quote:</b> ${esc(refs.join(', '))}. ${bible?.name ? `Use the wording of ${bible.link ? `<a href="${esc(bible.link)}" target="_blank" rel="noopener">${esc(bible.name)}</a>` : esc(bible.name)}.` : `No Bible version is chosen for ${esc(langName(lang))} yet.`}</div>` : ''}</div><div data-label="${esc(langName(lang))}">
       ${changed ? `<div class="old"><b>English before:</b> ${esc(x.source_body)}</div>` : ''}
-      ${editing ? `<textarea class="${rtl}" dir="auto" data-seg="${s.id}" aria-label="Section ${s.n} in ${esc(langName(lang))}">${esc(x?.body || '')}</textarea><button class="btn" data-act="suggest" data-v="${s.id}" data-l="${lang}" style="margin-top:6px">Similar translations</button><div id="sg-${s.id}"></div>`
-        : `<div class="src ${rtl}" dir="auto">${x ? esc(x.body) : '<span class="mute">Not translated yet</span>'}</div>`}</div></div>`; }).join('') || '<p class="mute">This text has no English source text yet.</p>'}
-    ${editing && segs.length ? `<div class="row" style="margin-top:14px"><button class="btn" data-act="saveTr" data-v="${t.id}" data-l="${lang}">Save draft</button><button class="btn p" data-act="submitTr" data-v="${t.id}" data-l="${lang}">Send to proofreading</button></div>` : ''}
+      ${editing ? `<textarea class="${rtl}" dir="auto" data-seg="${s.id}" aria-label="Section ${s.n} in ${esc(langName(lang))}">${esc(val)}</textarea><button class="btn" data-act="suggest" data-v="${s.id}" data-l="${lang}" style="margin-top:6px">Similar translations</button><div id="sg-${s.id}"></div>`
+        : `<div class="src ${rtl}" dir="auto">${x ? esc(x.body) : '<span class="mute">Not translated yet</span>'}</div>`}
+      ${miss.length ? `<div class="gl warn"><b>Check the glossary:</b> ${miss.map(k => `"${esc(k.en)}" should be <span dir="auto">${esc(k.tr)}</span>`).join(' · ')}</div>` : ''}
+      ${fromRep ? `<div class="gl"><b>Filled in</b> from ${esc(fromRep.title)}, where the same sentence is already translated. Check it, then save.</div>` : ''}
+      ${nums.length ? `<div class="gl warn"><b>Check the numbers:</b> ${esc(nums.join(', '))} ${nums.length > 1 ? 'are' : 'is'} in the English but not here.</div>` : ''}
+      ${cl.map(c => `<div class="gl warn"><b>The same sentence is translated differently</b> in ${esc(c.title)}: <span dir="auto">${esc(c.other)}</span></div>`).join('')}
+      <div class="row seg-tools">${j.id ? `<button class="x" data-act="segComment" data-v="${s.id}" data-n="${s.n}" data-t="${t.id}" data-l="${lang}">Comment on this section</button>` : ''}${vs.length > 1 ? `<button class="x" data-act="history" data-v="${s.id}" data-l="${editing ? 1 : ''}">Earlier versions (${vs.length - 1})</button>` : ''}</div>
+      ${sc.map(comment).join('')}</div></div>`; }).join('') || '<p class="mute">This text has no English source text yet.</p>'}
+    ${editing && segs.length ? `<div class="row" style="margin-top:14px"><button class="btn" data-act="saveTr" data-v="${t.id}" data-l="${lang}">Save draft</button><button class="btn p" data-act="submitTr" data-v="${t.id}" data-l="${lang}">Send to proofreading</button><span class="mute">Each section saves by itself when you leave it. Ctrl+Enter goes to the next section, Ctrl+S saves.</span></div>` : ''}
     ${j.translated_by ? `<p class="mute">Translated by ${esc(pname(j.translated_by))}${['p1', 'p2', 'w1', 'w2'].filter(k => j[k]).map(k => ` · ${{ p1: 'proofread 1', p2: 'proofread 2', w1: 'website check 1', w2: 'website check 2' }[k]} by ${esc(pname(j[k]))}`).join('')}</p>` : ''}</div>
-    <div class="card"><h2>Comments</h2>${comments.map(c => `<div class="comment"><b>${esc(pname(c.author))}</b> <span class="mute">${new Date(c.created_at).toLocaleString()}</span><br>${esc(c.body)}</div>`).join('') || '<p class="mute">No comments yet.</p>'}
-    <label class="field">Add a comment<input type="text" id="cm"></label>
-    <div class="row"><button class="btn" data-act="comment" data-v="${t.id}" data-l="${lang}">Post comment</button>
-    ${checking && !block ? `<button class="btn d" data-act="changes" data-v="${j.id}">Ask for changes</button><button class="btn p" data-act="approve" data-v="${j.id}">Approve ${STATUS[j.status].toLowerCase()}</button>` : ''}
-    ${can('publish') && j.status === 'approved' ? `<button class="btn p" data-act="publish" data-v="${j.id}">Publish to website</button>` : ''}
+    <div class="card"><h2>Comments on the whole text</h2>${general.map(comment).join('') || '<p class="mute">No comments yet.</p>'}
+    <label class="field">Add a comment<input type="text" id="cm" placeholder="Write @Name to notify someone"></label>
+    <div class="row acts"><button class="btn" data-act="comment" data-v="${t.id}" data-l="${lang}">Post comment</button>
+    ${checking && !block ? `<button class="btn d" data-act="changes" data-v="${j.id}">Ask for changes</button><button class="btn p" data-act="approve" data-v="${j.id}" data-l="${lang}">Approve ${STATUS[j.status].toLowerCase()}</button>` : ''}
+    ${can('publish') && j.status === 'approved' ? `<button class="btn p" data-act="publish" data-v="${j.id}">Publish to website</button>` : ''}${can('publish') && j.status === 'live' ? `<button class="btn d" data-act="unpublish" data-v="${j.id}">Take off the website</button>` : ''}
     ${can('assign') && (mine || can('overview')) ? `<button class="btn" data-act="assign" data-v="${t.id}" data-l="${lang}">Assign${j.assignee ? 'ed to ' + esc(pname(j.assignee)) : ''}</button>` : ''}
     ${can('assign') ? `<button class="btn" data-act="toSet" data-v="${t.id}">Add to a set</button>` : ''}
-    ${can('tickets') ? `<button class="btn" data-act="newTicket" data-v="${j.id || ''}" data-t="${esc(t.title + ' (' + langName(lang) + ')')}">Open a ticket</button>` : ''}</div></div>
+    ${can('tickets') ? `<button class="btn" data-act="newTicket" data-v="${j.id || ''}" data-t="${esc(t.title + ' (' + langName(lang) + ')')}">Open a ticket</button>` : ''}</div>
+    ${checking && !block ? '<p class="mute">Ask for changes sends it back with your open section comments. Add a note above if you want to say more.</p>' : ''}</div>
     ${site ? '' : `<div class="card"><div class="row between"><h2>Used in</h2>${can('english') ? `<button class="btn" data-act="linkFp" data-v="${t.id}">Link to another focus point</button>` : ''}</div>
     ${uses.map(u => `<div class="row between comment used"><span><b>${esc(topicName(D.topic[u.fp.topic_id]))}</b> · ${esc(u.fp.code)}: ${esc(u.fp.title)}</span><span class="row">${u.seg_from ? `sections ${u.seg_from}–${u.seg_to}` : 'whole text'}${can('english') && uses.length > 1 ? `<button class="x" data-act="unlink" data-v="${t.id}" data-l="${u.focus_point_id}">Remove</button>` : ''}</span></div>`).join('')}</div>
     <details class="card"><summary>Source details</summary><table>${Object.entries(f).map(([k, v]) => `<tr><th style="width:30%">${esc(k)}</th><td class="src">${esc(v)}</td></tr>`).join('')}</table></details>`}`;
@@ -427,7 +559,7 @@ V.motifs = async () => {
   const kind = m => m.kind === 'tradition' ? ' <span class="pill">Alternative tradition</span>' : '';
   return head('Motif tracker', 'Add a motif or tradition when you come across one, link it to the texts it is in, and mark it absent where you would expect it but it is missing. Texts run in order of their presumed composition date.') +
     `<div class="row" style="margin-bottom:14px">${E ? '<button class="btn p" data-act="addMotif">Add motif or tradition</button><button class="btn" data-act="addMotifText">Add a text</button>' : ''}<button class="btn" data-act="exportMotifs">Export for the website</button></div>` +
-    (!motifs.length || !ts.length ? '<div class="card">Add a motif and a text to start.</div>' :
+    (!motifs.length || !ts.length ? `<div class="card empty"><svg viewBox="0 0 360 120" width="360" aria-hidden="true"><g stroke="#e3ded2">${[30, 60, 90].map(y => `<line x1="110" x2="350" y1="${y}" y2="${y}"/>`).join('')}</g><g fill="#c9cfd8">${[30, 60, 90].map(y => `<rect x="0" y="${y - 5}" width="${70 + y % 40}" height="10" rx="5"/>`).join('')}</g>${[[140, 30, 1], [200, 30, 1], [290, 30, 0], [170, 60, 1], [250, 60, 0], [320, 60, 1], [140, 90, 0], [230, 90, 1]].map(([x, y, on]) => `<circle cx="${x}" cy="${y}" r="8" fill="${on ? '#3a5a40' : '#fff'}" stroke="${on ? '#3a5a40' : '#9b2c2c'}" stroke-width="2"/>`).join('')}</svg><h2>Follow a motif from text to text</h2><p class="mute">A motif is a detail that keeps coming back, such as "the hoopoe brings news" or "the glass floor". Track which texts have it and which leave it out, in the order they were written.</p><ol class="steps-list"><li><b>Add a motif</b> or an alternative tradition.</li><li><b>Add the texts</b> you want to compare.</li><li>Click each cell: <b>present</b>, <b>absent</b>, or not checked. The timeline draws itself.</li></ol>${E ? '<div class="row"><button class="btn p" data-act="addMotif">Add the first motif</button><button class="btn" data-act="addMotifText">Add a text</button></div>' : '<p class="mute">Researchers and admins can add motifs.</p>'}</div>` :
       `<div class="card scroll"><h2>Motifs by text</h2><table><tr><th>Motif</th>${ts.map(t => `<th class="center">${esc(t.title)}<br><span class="mute">${esc(t.composed_label || 'no date yet')}</span>${E ? `<br><button class="x" data-act="dropMotifText" data-v="${t.id}" aria-label="Remove ${esc(t.title)} from the tracker">Remove</button>` : ''}</th>`).join('')}</tr>
       ${motifs.map(m => `<tr><td><b>${esc(m.name)}</b>${kind(m)}${m.notes ? `<br><span class="mute">${esc(m.notes)}</span>` : ''}</td>${ts.map(t => { const v = mk[m.id + '|' + t.id]; return `<td class="center"><button class="mk ${cls(v)}" ${E ? '' : 'disabled'} data-act="mark" data-v="${m.id}" data-l="${t.id}" data-m="${v}" aria-label="${esc(m.name)} in ${esc(t.title)}: ${lab(v)}">${lab(v)}</button></td>`; }).join('')}</tr>`).join('')}</table>
       <p class="mute">Click a cell to go from not checked, to present, to absent, and back.</p></div>
@@ -448,14 +580,51 @@ V.team = async () => {
   return head('Team and meetings', 'Announcements, meetings and availability in one place, shown in your chosen time zone.') +
     `<div class="two"><div class="card"><div class="row between"><h2>Announcements</h2>${can('announce') ? '<button class="btn" data-act="announce">Post</button>' : ''}</div>${ann.map(a => `<div class="comment"><b>${esc(pname(a.author))}</b> <span class="mute">${new Date(a.created_at).toLocaleDateString()}</span><br>${esc(a.body)}</div>`).join('') || '<p class="mute">Nothing yet.</p>'}</div>
     <div class="card"><div class="row between"><h2>Meetings</h2>${can('announce') ? '<button class="btn" data-act="meeting">Schedule</button>' : ''}</div>${meet.map(m => `<div class="comment"><b>${esc(m.title)}</b><br>${esc(new Date(m.starts_at).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))} <span class="mute">your time · ${esc(sgt(m.starts_at))} Singapore</span>${m.agenda ? '<br><span class="mute">' + esc(m.agenda) + '</span>' : ''}${rsvp(m)}</div>`).join('') || '<p class="mute">No meetings scheduled.</p>'}</div></div>
+    ${prayerCard(true)}
+    <div class="card"><div class="row between"><h2>Away dates</h2><button class="btn" data-act="addAway">Add your dates</button></div>${D.away.filter(a => a.to_day >= today()).sort((a, b) => a.from_day.localeCompare(b.from_day)).map(a => `<div class="row between comment"><span><b>${esc(pname(a.user_id))}</b> · ${esc(a.from_day)} to ${esc(a.to_day)}${a.note ? ' · <span class="mute">' + esc(a.note) + '</span>' : ''}${awayOn(a.user_id, today()) === a ? ' <span class="pill s-outdated">Away now</span>' : ''}</span>${a.user_id === D.uid ? `<button class="x" data-act="dropAway" data-v="${a.id}">Remove</button>` : ''}</div>`).join('') || '<p class="mute">Nobody has marked time away. People who are away show as such when texts are assigned.</p>'}</div>
     <div class="card scroll"><div class="row between"><h2>When can everyone meet?</h2><label>Time zone <select id="tz">${[[8, 'Singapore'], [3, 'UTC+3'], [0, 'UTC'], [2, 'Greece, winter'], [5, 'Pakistan'], [-3, 'Brazil, São Paulo'], [-5, 'New York, winter']].map(([v, n]) => `<option value="${v}" ${v === ui.tz ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
     <p>${best.length ? 'Best times: <b>' + best.slice(0, 3).map(b => b.s + ' (' + b.n + ' people)').join(', ') + '</b>' : 'No overlap yet.'}</p><p class="mute">Click a slot to add or remove your own availability. A thick border marks yours.</p>
     <table class="av"><tr><th></th>${days.map(d => `<th>${d}</th>`).join('')}</tr>${Array.from({ length: 18 }, (_, i) => i + 6).map(h => `<tr><th>${hl(h)}</th>${days.map((d, i) => { const x = slot(i, h), w = who(x); return `<td><button class="a${Math.min(3, w.length)} ${w.includes(D.uid) ? 'me' : ''}" data-act="avail" data-v="${x}" title="${esc(w.map(pname).join(', '))}" aria-label="${d} ${hl(h)}: ${w.length} available">${w.length || ''}</button></td>`; }).join('')}</tr>`).join('')}</table></div>`;
 };
 
-V.reports = () => {
-  const js = D.jobs, n = (k, u) => js.filter(j => j[k] === u && (k !== 'translated_by' || rank(j.status) >= rank('pr1'))).length;
-  const ppl = D.profiles.map(u => ({ u, a: n('translated_by', u.id), b: n('p1', u.id) + n('p2', u.id), c: n('w1', u.id) + n('w2', u.id) })).filter(x => x.a + x.b + x.c).sort((x, y) => y.a + y.b + y.c - x.a - x.b - x.c);
+// One week in a few lines: what got done, what's late, what's stuck. Saved every Monday 9am Singapore time.
+function weekCard(w, title) {
+  const job = x => `<a href="#text/${D.jobs.find(j => j.id === x.job)?.text_id}/${x.lang}">${esc(x.title)}</a> · ${esc(langName(x.lang))}`;
+  return `<div class="card"><h2>${title}</h2>
+    <p><b>${w.sent}</b> sent to proofreading · <b>${w.checks}</b> checks passed · <b>${w.published}</b> published · <b>${w.tickets}</b> new tickets</p>
+    ${w.people.length ? `<p><b>Who did the work:</b> ${w.people.map(p => esc(p.name) + ' (' + p.n + ')').join(', ')}</p>` : '<p class="mute">Nobody sent or checked anything.</p>'}
+    ${w.late.length ? `<p><b>Late:</b><br>${w.late.map(x => job(x) + ' · due ' + esc(x.due)).join('<br>')}</p>` : ''}
+    ${w.stuck.length ? `<p><b>Not moved for a week or more:</b><br>${w.stuck.map(x => job(x) + ' · ' + esc(STATUS[x.status]) + ', ' + x.days + ' days').join('<br>')}</p>` : ''}
+    ${w.quiet.length ? `<p><b>Website languages with nothing happening for two weeks:</b> ${w.quiet.map(l => `<span class="pill">${esc(langName(l))}</span>`).join(' ')}</p>` : ''}</div>`;
+}
+V.reports = async () => {
+  const ul = D.lang[ui.ul] ? ui.ul : (D.langs.find(l => l.on_website) || D.langs[0]).code;
+  const bm = /^\d{4}-\d{2}$/.test(ui.bm || '') ? ui.bm : new Date().toISOString().slice(0, 7);
+  const [now, past, series, mr, stats] = await Promise.all([q(sb.rpc('week_so_far')), q(sb.from('summaries').select('*').order('week_end', { ascending: false }).limit(12)), q(sb.rpc('progress_series')), q(sb.rpc('month_report', { m: bm + '-01' })), q(sb.rpc('person_stats'))]);
+  // Workload: what each person still has on their plate.
+  const today = new Date().toISOString().slice(0, 10), in7 = new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10);
+  const load = D.profiles.map(u => { const mine = D.jobs.filter(j => (j.assignee || j.translated_by) === u.id && ['todo', 'translating', 'outdated'].includes(j.status));
+    return { u, n: mine.length, soon: mine.filter(j => j.due && j.due >= today && j.due <= in7).length, late: mine.filter(j => j.due && j.due < today).length, checks: D.jobs.filter(j => ['pr1', 'pr2', 'web1', 'web2'].includes(j.status) && j.translated_by !== u.id && D.userLangs.some(x => x.user_id === u.id && x.lang === j.lang && x.level === 'main') && D.userRoles.some(r => r.user_id === u.id && D.rolePerms.some(p => p.role === r.role && p.perm === 'proofread')) && !D.userRoles.some(r => r.user_id === u.id && ['admin', 'head'].includes(r.role))).length }; })
+    .filter(x => x.n + x.checks).sort((a, b) => b.n + b.checks - a.n - a.checks);
+  // Progress toward the goal: texts that passed every check, in the website languages, week by week.
+  const site = D.langs.filter(l => l.on_website).map(l => l.code), total = D.translatable.length * site.length, ready = D.jobs.filter(j => site.includes(j.lang) && ['approved', 'live'].includes(j.status)).length;
+  const goalT = +new Date(D.goal.date), nowT = Date.now(), wk = 7 * 864e5, logged = series.reduce((a, x) => a + x.ready, 0);
+  let acc = ready - logged; const pts = series.map(x => [+new Date(x.week), acc += x.ready]);
+  const t0 = Math.min(pts[0]?.[0] ?? nowT, nowT - 8 * wk), t1 = Math.max(goalT, nowT + wk), W = 900, H = 240, px = t => 50 + (t - t0) / (t1 - t0) * (W - 70), py = v => H - 30 - (total ? v / total : 0) * (H - 50);
+  const line = [[t0, ready - logged], ...pts, [nowT, ready]].map(([t, v]) => px(t).toFixed(1) + ',' + py(v).toFixed(1)).join(' ');
+  const last4 = series.filter(x => +new Date(x.week) > nowT - 4 * wk).reduce((a, x) => a + x.ready, 0) / 4, need = goalT > nowT ? (total - ready) / ((goalT - nowT) / wk) : 0;
+  const mon = t => new Date(t).toLocaleDateString([], { month: 'short', year: 'numeric' });
+  const done = D.jobs.filter(j => ['approved', 'live'].includes(j.status)), liveLangs = [...new Set(D.jobs.filter(j => j.status === 'live').map(j => j.lang))];
+  const board = [`Intertextual Qur'an Project: translation report, ${new Date(bm + '-01').toLocaleDateString([], { month: 'long', year: 'numeric' })}`, '',
+    `Translations sent to proofreading: ${mr.sent}`, `Checks passed: ${mr.checks}`, `Published to the website: ${mr.published}`,
+    `Work by language: ${Object.entries(mr.by_lang).sort((a, b) => b[1] - a[1]).map(([l, n]) => langName(l) + ' ' + n).join(', ') || 'none this month'}`,
+    `People active: ${mr.active}`, `Tickets opened: ${mr.tickets_opened} (open now: ${mr.tickets_open})`, '',
+    `Overall today: ${ready} of ${total} texts ready in the ${site.length} website languages (${total ? Math.round(ready / total * 100) : 0}%).`,
+    `Languages with something published: ${liveLangs.map(langName).join(', ') || 'none yet'}.`].join('\n');
+  const names = (l, ks) => [...new Set(done.filter(j => j.lang === l).flatMap(j => ks.map(k => j[k])).filter(Boolean).map(pname))].sort().join(', ');
+  const credits = [...new Set(done.map(j => j.lang))].map(l => `${langName(l)}\nTranslation: ${names(l, ['translated_by']) || 'not recorded'}\nProofreading: ${names(l, ['p1', 'p2', 'w1', 'w2']) || 'not recorded'}`).join('\n\n');
+  const st = Object.fromEntries(stats.map(x => [x.person, x])), js = D.jobs, n = (k, u) => js.filter(j => j[k] === u && (k !== 'translated_by' || rank(j.status) >= rank('pr1'))).length;
+  const ppl = D.profiles.map(u => ({ u, a: n('translated_by', u.id), b: n('p1', u.id) + n('p2', u.id), c: n('w1', u.id) + n('w2', u.id) })).filter(x => x.a + x.b + x.c || st[x.u.id]).sort((x, y) => y.a + y.b + y.c - x.a - x.b - x.c);
   const ls = visibleLangs();
   const tops = D.topics.slice().sort((a, b) => a.position - b.position).map(tp => {
     const ts = [...new Set(D.fps.filter(f => f.topic_id === tp.id).flatMap(f => fpTexts(f.id).map(x => x.text_id)))].filter(id => D.segCount[id]);
@@ -464,20 +633,31 @@ V.reports = () => {
   });
   const idle = ls.filter(l => !D.jobs.some(j => j.lang === l) && !D.fps.some(f => (f.legacy || {})[l]));
   const overdue = D.jobs.filter(j => j.due && j.due < new Date().toISOString().slice(0, 10) && rank(j.status) < rank('approved'));
-  return head('Reports', 'Who did what, how far each topic is, and where help is needed.') +
+  return head('Reports', 'Who did what, how far each topic is, and where help is needed.') + weekCard(now, 'The last 7 days') +
+    `<div class="card scroll"><h2>Progress toward the goal</h2><p><b>${ready}</b> of <b>${total}</b> texts are ready in the website languages (${total ? Math.round(ready / total * 100) : 0}%). Over the last 4 weeks: <b>${last4.toFixed(1)}</b> a week. To reach the goal by ${esc(mon(goalT))}: <b>${need.toFixed(0)}</b> a week.</p>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:600px" role="img" aria-label="Texts ready over time, against the pace needed for the goal"><line x1="50" x2="${W - 20}" y1="${py(0)}" y2="${py(0)}" stroke="#e3ded2"/><line x1="50" x2="${W - 20}" y1="${py(total)}" y2="${py(total)}" stroke="#e3ded2"/>
+    <text x="44" y="${py(0) + 4}" font-size="12" fill="#5d6470" text-anchor="end">0</text><text x="44" y="${py(total) + 4}" font-size="12" fill="#5d6470" text-anchor="end">${total}</text>
+    <line x1="${px(nowT)}" y1="${py(ready)}" x2="${px(goalT)}" y2="${py(total)}" stroke="#a6854a" stroke-width="2" stroke-dasharray="6 5"/><polyline points="${line}" fill="none" stroke="#3a5a40" stroke-width="3"/><circle cx="${px(nowT)}" cy="${py(ready)}" r="5" fill="#3a5a40"/>
+    <text x="${px(t0)}" y="${H - 8}" font-size="12" fill="#5d6470">${esc(mon(t0))}</text><text x="${px(nowT)}" y="${H - 8}" font-size="12" fill="#1a1f2b" text-anchor="middle">Today</text><text x="${px(goalT)}" y="${H - 8}" font-size="12" fill="#5d6470" text-anchor="end">Goal: ${esc(mon(goalT))}</text></svg>
+    <p class="mute"><span style="color:#3a5a40">━</span> ready so far · <span style="color:#a6854a">┅</span> the pace needed from today</p></div>
+    <div class="two"><div class="card"><div class="row between"><h2>Board report</h2><label>Month <input type="month" id="bm" value="${bm}"></label></div><textarea id="board" readonly style="min-height:230px;width:100%">${esc(board)}</textarea><button class="btn" data-act="copy" data-v="#board" style="margin-top:8px">Copy</button></div>
+    <div class="card"><h2>Credits for the website</h2><p class="mute">Everyone who translated or checked a text that is ready or published.</p><textarea id="credits" readonly style="min-height:190px;width:100%">${esc(credits || 'Nothing is ready yet, so there is nobody to credit yet.')}</textarea><button class="btn" data-act="copy" data-v="#credits" style="margin-top:8px">Copy</button></div></div>
+    <div class="card"><div class="row between"><h2>Update for churches and supporters</h2><label>Language <select id="ul">${D.langs.map(l => `<option value="${l.code}" ${l.code === ul ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label></div><textarea id="lupd" readonly style="min-height:230px;width:100%">${esc(languageUpdate(ul))}</textarea><button class="btn" data-act="copy" data-v="#lupd" style="margin-top:8px">Copy</button></div>
+    <div class="card scroll"><h2>Workload</h2>${load.length ? `<table><tr><th>Name</th><th>Texts to translate</th><th>Due in 7 days</th><th>Late</th><th>Checks waiting in their languages</th></tr>${load.map(x => `<tr><td><b>${esc(x.u.name)}</b></td><td>${x.n}</td><td>${x.soon}</td><td>${x.late ? `<span class="pill s-outdated">${x.late}</span>` : 0}</td><td>${x.checks}</td></tr>`).join('')}</table>` : '<p class="mute">Nobody has open work right now.</p>'}</div>` +
+    (past.length ? `<details class="card"><summary>Earlier weekly summaries</summary>${past.map(p => weekCard(p.data, 'Week to ' + new Date(p.week_end).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' }))).join('')}</details>` : '') +
     `<div class="two"><div class="card"><h2>Languages with nothing started</h2><p>${idle.map(l => `<span class="pill">${esc(langName(l))}</span>`).join(' ') || 'None. Every language has started.'}</p></div>
     <div class="card"><h2>Overdue</h2>${overdue.map(j => `<div class="comment"><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id]?.title)}</a> · ${esc(langName(j.lang))} · due ${esc(j.due)} · ${j.assignee ? esc(pname(j.assignee)) : 'unassigned'}</div>`).join('') || '<p class="mute">Nothing overdue.</p>'}</div></div>
     <div class="card scroll"><h2>By topic</h2><table><tr><th>Topic</th><th>Texts to translate</th><th>Translated</th><th></th><th>Fully translated in</th></tr>${tops.map(x => `<tr><td><b>${esc(topicName(x.tp))}</b></td><td>${x.ts}</td><td><div class="bar"><i style="width:${x.done * 100}%;background:var(--brand)"></i></div></td><td>${Math.round(x.done * 100)}%</td><td>${x.full} of ${ls.length} languages</td></tr>`).join('')}</table></div>
-    <div class="card scroll"><h2>By person</h2><table><tr><th>Name</th><th>Translated</th><th>Proofread</th><th>Website checks</th></tr>${ppl.map(x => `<tr><td><b>${esc(x.u.name)}</b></td><td>${x.a}</td><td>${x.b}</td><td>${x.c}</td></tr>`).join('') || '<tr><td colspan="4" class="mute">Nothing done in the dashboard yet.</td></tr>'}</table></div>`;
+    <div class="card scroll"><h2>By person</h2><table><tr><th>Name</th><th>Sentences translated</th><th>This month</th><th>Texts translated</th><th>Proofreads</th><th>Website checks</th></tr>${ppl.map(x => `<tr><td><b>${esc(x.u.name)}</b></td><td>${st[x.u.id]?.sentences || 0}</td><td>${st[x.u.id]?.this_month || 0}</td><td>${x.a}</td><td>${x.b}</td><td>${x.c}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">Nothing done in the dashboard yet.</td></tr>'}</table></div>`;
 };
 
 V.log = async () => {
   const rows = await q(sb.from('activity').select('*').order('id', { ascending: false }).limit(300));
-  return head('Activity log', 'Every step in the workflow, with who did it and when.') + `<div class="card">${rows.map(x => `<div class="comment row between"><span><b>${esc(pname(x.actor))}</b> ${esc(x.body)}</span><span class="mute">${new Date(x.created_at).toLocaleString()}</span></div>`).join('') || 'Nothing yet.'}</div>`;
+  return head('Activity log', 'Every step in the workflow, with who did it and when.') + `<div class="card">${logRows(rows)}</div>`;
 };
 
 V.people = async () => {
-  const R = can('roles'), A = can('accounts');
+  const R = can('roles'), A = can('accounts'), two = A ? new Set(await q(sb.rpc('second_step_people'))) : new Set();
   const rolesOf = id => D.userRoles.filter(r => r.user_id === id).map(r => D.roles.find(x => x.key === r.role)?.name || r.role);
   const langsOf = id => {
     const mine = D.userLangs.filter(r => r.user_id === id), main = mine.filter(r => r.level === 'main').map(r => r.lang), maybe = mine.filter(r => r.level === 'possible').map(r => langName(r.lang) + ' (possibly)');
@@ -486,11 +666,255 @@ V.people = async () => {
   const permOn = (r, p) => D.rolePerms.some(x => x.role === r && x.perm === p);
   return head('People and roles', 'Each person sees only what their roles and languages allow.') +
     `<div class="card scroll"><div class="row between"><h2>People</h2><div class="row">${can('languages') ? '<button class="btn" data-act="addLang">Add language</button>' : ''}${A ? '<button class="btn p" data-act="addPerson">Create account</button>' : ''}</div></div>
-    <table><tr><th>Name</th><th>Roles</th><th>Languages</th><th></th></tr>${D.profiles.map(u => `<tr><td><b>${esc(u.name)}</b> <span class="mute">${esc(u.initials)}</span></td><td>${esc(rolesOf(u.id).join(', ') || 'None')}</td><td>${esc(langsOf(u.id))}</td><td><div class="row">${can('people') && u.id !== D.uid ? `<button class="btn" data-act="person" data-v="${u.id}">Edit</button>` : ''}${A ? `<button class="btn" data-act="setPassword" data-v="${u.id}">Set password</button>` : ''}</div></td></tr>`).join('')}</table>
+    <table><tr><th>Name</th><th>Roles</th><th>Languages</th><th></th></tr>${D.profiles.map(u => `<tr><td><b>${esc(u.name)}</b> <span class="mute">${esc(u.initials)}</span>${two.has(u.id) ? ' <span class="pill s-live">Two-step on</span>' : ''}${A && !u.own_password ? ' <span class="pill">Password not changed yet</span>' : ''}</td><td>${esc(rolesOf(u.id).join(', ') || 'None')}</td><td>${esc(langsOf(u.id))}</td><td><div class="row">${can('people') && u.id !== D.uid ? `<button class="btn" data-act="person" data-v="${u.id}">Edit</button>` : ''}${A ? `<button class="btn" data-act="setPassword" data-v="${u.id}">Set password</button>` : ''}${A && two.has(u.id) && u.id !== D.uid ? `<button class="btn" data-act="resetMfa" data-v="${u.id}">Reset two-step</button>` : ''}</div></td></tr>`).join('')}</table>
     <p class="mute">${A ? 'Only admins can create accounts and set passwords. Project addresses only (@intertextualquran.com).' : 'New accounts and passwords: ask Mary or Abd.'}</p></div>
     <div class="card scroll"><div class="row between"><h2>What each role can do</h2>${R ? '<button class="btn" data-act="addRole">Create role</button>' : ''}</div>
     <table><tr><th>Permission</th>${D.roles.map(r => `<th class="center">${esc(r.name)}</th>`).join('')}</tr>${Object.entries(PERMS).map(([p, n]) => `<tr><td>${n}</td>${D.roles.map(r => `<td class="center"><input type="checkbox" data-perm="${p}" data-r="${esc(r.key)}" ${permOn(r.key, p) ? 'checked' : ''} ${R && r.key !== 'admin' ? '' : 'disabled'} aria-label="${esc(r.name)}: ${n}"></td>`).join('')}</tr>`).join('')}</table>
     <p class="mute">${R ? 'Tick or untick a box and that role changes straight away. The Admin role always has everything.' : 'Only an admin can change these.'}</p></div>`;
+};
+
+const snip = (text, term) => { const t = String(text), i = t.toLowerCase().indexOf(term.toLowerCase()), a = Math.max(0, i - 70), b = Math.min(t.length, i + term.length + 90);
+  return i < 0 ? esc(t.slice(0, 160)) : (a ? '…' : '') + esc(t.slice(a, i)) + '<mark>' + esc(t.slice(i, i + term.length)) + '</mark>' + esc(t.slice(i + term.length, b)) + (b < t.length ? '…' : ''); };
+V.mine = async () => {
+  const me = D.uid, T = ['todo', 'translating', 'outdated'];
+  const mineT = D.jobs.filter(j => T.includes(j.status) && (j.assignee === me || (!j.assignee && j.translated_by === me && j.status !== 'todo'))).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'));
+  const checks = can('proofread') ? queue('proofread') : [], sent = D.jobs.filter(j => j.translated_by === me && ['pr1', 'pr2', 'web1', 'web2'].includes(j.status));
+  const done = D.jobs.filter(j => [j.translated_by, j.p1, j.p2, j.w1, j.w2].includes(me) && rank(j.status) >= rank('pr1')).length;
+  const tickets = can('tickets') ? await q(sb.from('tickets').select('id,title,status').eq('assignee', me).neq('status', 'done')) : [];
+  const away = awayOn(me, today()), row = j => `<div class="row between comment"><span><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id]?.title)}</a> · ${esc(langName(j.lang))}</span><span class="row">${pill(j.status)}${j.due ? `<span class="${j.due < today() ? 'pill s-outdated' : 'mute'}">due ${esc(j.due)}</span>` : ''}</span></div>`;
+  const card = (h, rows, empty, more = '') => `<div class="card"><h2>${h} <span class="mute">${rows.length}</span></h2>${rows.slice(0, 15).map(row).join('') || `<p class="mute">${empty}</p>`}${rows.length > 15 ? `<p class="mute">And ${rows.length - 15} more. ${more}</p>` : ''}</div>`;
+  return head('My work', `Hello ${esc(D.me.name)}. Everything that is waiting for you, in one place.`) +
+    (away ? `<div class="note">You are marked as away until ${esc(away.to_day)}.</div>` : '') + prayerCard(false) +
+    (can('translate') ? card('To translate', mineT, 'Nothing is assigned to you. Pick a text under Translate.') : '') +
+    (can('proofread') ? card('Waiting for your check', checks.map(x => x.j), 'Nothing is waiting for you.', 'See them all under <a href="#proofread">Proofread</a>.') : '') +
+    (can('translate') ? card('Sent on, being checked', sent, 'Nothing of yours is being checked right now.') : '') +
+    (tickets.length ? `<div class="card"><h2>Your tickets <span class="mute">${tickets.length}</span></h2>${tickets.map(k => `<div class="comment"><a href="#ticket/${k.id}">${esc(k.title)}</a> · ${TSTAT[k.status]}</div>`).join('')}</div>` : '') +
+    `<p class="mute">So far you have translated or checked ${done} text${done === 1 ? '' : 's'} here. Thank you.</p>`;
+};
+V.sheet = async () => {
+  const edits = await q(sb.from('english_edits').select('*').order('id', { ascending: false }).limit(300)), r = D.sheetReport, E = can('english');
+  return head('Sheet check', 'What to fix in the spreadsheet, and what was changed here that the spreadsheet does not have yet.') +
+    `<div class="card scroll"><div class="row between"><h2>To fix in the spreadsheet ${r ? `<span class="mute">${r.items.length}</span>` : ''}</h2>${r?.items.length ? '<button class="btn" data-act="sheetCsv">Download the list for Excel</button>' : ''}</div>${!r ? '<p class="mute">This fills in the next time the spreadsheet is brought in.</p>' : `<p class="mute">From the spreadsheet brought in on ${new Date(r.at).toLocaleString()}.</p>${r.items.length ? `<div class="row" style="margin-bottom:10px">${[['no source text', 'No source text'], ['no composition date', 'No date'], ['quotation mark', 'Quotation marks'], ['bracket', 'Brackets'], ['different copies', 'Rows differ'], ['probably', 'Likely typos']].map(([k, l]) => [k, l, r.items.filter(x => x.problem.toLowerCase().includes(k)).length]).filter(x => x[2]).map(([k, l, n]) => `<button class="chip" data-act="fillq" data-v="${k}">${l} <b>${n}</b></button>`).join('')}<button class="chip" data-act="fillq" data-v="">All</button></div><input type="text" id="q" placeholder="Search" aria-label="Search the list" style="margin-bottom:10px"><table><tr><th>Sheet</th><th>Cell</th><th>Text</th><th>What to look at</th></tr>${r.items.map(x => `<tr data-s="${esc((x.sheet + ' ' + x.title + ' ' + x.problem).toLowerCase())}"><td>${esc(x.sheet)}</td><td><b>${esc(x.cell)}</b></td><td>${esc(x.title)}</td><td>${esc(x.problem)}</td></tr>`).join('')}</table>` : '<p>Nothing to fix. 🎉</p>'}`}</div>
+    <div class="card scroll"><h2>English changed in the dashboard <span class="mute">${edits.filter(e => !e.copied).length} not copied yet</span></h2><p class="mute">The spreadsheet stays the master copy. Copy each change into it, then tick it off, or the next import will put the old English back.</p>
+    ${edits.length ? `<table><tr><th>Text</th><th>Section</th><th>Change</th><th>Who</th><th>Copied</th></tr>${edits.map(e => `<tr class="${e.copied ? 'mute' : ''}"><td><a href="#text/${e.text_id}/${D.myLangs[0] || 'ar'}">${esc(D.text[e.text_id]?.title || 'A deleted text')}</a></td><td>${e.n}</td><td>${e.old_body == null ? '<b>Added:</b> ' + esc(e.new_body) : e.new_body == null ? '<b>Removed:</b> ' + esc(e.old_body) : diff(e.old_body, e.new_body)}</td><td>${esc(pname(e.author))}<br><span class="mute">${new Date(e.created_at).toLocaleDateString()}</span></td><td class="center"><input type="checkbox" data-copied="${e.id}" ${e.copied ? 'checked' : ''} ${E ? '' : 'disabled'} aria-label="Copied into the spreadsheet"></td></tr>`).join('')}</table>` : '<p class="mute">Nobody has changed the English here.</p>'}</div>`;
+};
+// ---------- the team map, the timeline, connections, the meeting page, and the cards that go with them ----------
+const STAR = 'M0-11 3.2-3.4 11-3.4 4.6 1.3 6.8 9 0 4.4-6.8 9-4.6 1.3-11-3.4-3.2-3.4Z';
+const KINDS = [['Translators', '#e8622c'], ['Proofreaders', '#2f5fd0'], ['Leads, web and research', '#2f9e5b']];
+const starKind = u => { const r = D.userRoles.filter(x => x.user_id === u).map(x => x.role); return r.includes('translator') ? 0 : r.includes('proofreader') ? 1 : 2; };
+let WORLD, MILESTONES = [];
+V.map = async () => {
+  WORLD ||= await import('./world.js');
+  const placed = D.profiles.filter(p => WORLD.PLACES[p.country]), seen = {}, by = {};
+  const stars = placed.map(p => {
+    const [x, y] = WORLD.PLACES[p.country], i = seen[p.country] = (seen[p.country] || 0) + 1, a = i * 2.4, r = i === 1 ? 0 : 12 + i * 5;
+    return `<g transform="translate(${Math.round(x + r * Math.cos(a))} ${Math.round(y + r * Math.sin(a))}) scale(2)"><path d="${STAR}" fill="${KINDS[starKind(p.id)][1]}" stroke="#fff" stroke-width="1" tabindex="0" aria-label="${esc(p.name)}, ${esc(p.country)}" data-tip="${esc(p.name)}|${esc(p.city ? p.city + ', ' : '')}${esc(p.country)}|${KINDS[starKind(p.id)][0]}"/></g>`;
+  }).join('');
+  placed.forEach(p => (by[p.country] ||= []).push(p));
+  const n = Object.keys(by).length, missing = D.profiles.filter(p => !WORLD.PLACES[p.country]);
+  return head('Our team', `${placed.length} of ${D.profiles.length} of us are on the map, in ${n} ${n === 1 ? 'country' : 'countries'}. One star for each person.`) +
+    `<div class="row" style="margin-bottom:14px"><button class="btn p" data-act="place" data-v="${D.uid}">${WORLD.PLACES[D.me.country] ? 'Change my place' : 'Put me on the map'}</button>${KINDS.map(([k, c]) => `<span class="key"><svg width="16" height="16" viewBox="-12 -12 24 24" aria-hidden="true"><path d="${STAR}" fill="${c}"/></svg>${k}</span>`).join('')}</div>
+    <div class="card map"><svg viewBox="0 0 2000 800" role="img" aria-label="World map with a star for each team member. The same list is below."><path d="${WORLD.LAND}" fill="#fff" stroke="#5b6b8a" stroke-width="1" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>${stars}</svg></div>
+    <div class="card"><h2>Where everyone is</h2>${Object.keys(by).sort().map(c => `<div class="comment"><b>${esc(c)}</b> · ${by[c].map(p => esc(p.name) + (p.city ? ' <span class="mute">(' + esc(p.city) + ')</span>' : '')).join(', ')}</div>`).join('') || '<p class="mute">Nobody is on the map yet.</p>'}
+    ${missing.length ? `<p class="mute" style="margin-top:12px">Not on the map yet: ${missing.map(p => can('accounts') ? `<button class="x" data-act="place" data-v="${p.id}">${esc(p.name)}</button>` : esc(p.name)).join(', ')}</p>` : ''}</div>`;
+};
+
+const yr = y => y <= 0 ? (1 - y) + ' BC' : 'AD ' + y;
+// One colour per tradition, in a fixed order, the same on every chart. The eight were checked for colour-blind separation;
+// four are light on white, so every chart also names the tradition in words (row label, legend, tooltip or table).
+const SERIES = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
+const tradColor = tr => { const all = [...new Set(D.texts.filter(t => t.kind === 'source').map(t => t.tradition))].sort(), i = all.indexOf(tr); return i < 0 || i >= SERIES.length ? '#8a8f98' : SERIES[i]; };
+const tile = (n, l) => `<div><b>${n}</b>${l}</div>`;
+const topicTexts = tp => new Set(D.fps.filter(f => f.topic_id === tp).flatMap(f => D.links.filter(l => l.focus_point_id === f.id).map(l => l.text_id)));
+V.timeline = () => {
+  const lang = D.myLangs[0] || 'ar', tp = D.topic[ui.ttopic] ? +ui.ttopic : 0, only = tp ? topicTexts(tp) : null;
+  const pool = D.texts.filter(t => t.kind === 'source' && (!only || only.has(t.id))), ts = pool.filter(t => t.composed_year != null).sort((a, b) => a.composed_year - b.composed_year);
+  const pick = `<div class="row" style="margin-bottom:14px"><label>Topic <select id="ttopic"><option value="0">All topics</option>${D.topics.map(t => `<option value="${t.id}" ${t.id === tp ? 'selected' : ''}>${esc(topicName(t))}</option>`).join('')}</select></label></div>`;
+  const title = head('Timeline of the sources', 'Every source text by the date it was written, one row for each tradition. The gold band is the Qur\'an.');
+  if (!ts.length) return title + pick + '<div class="card">No text here has a composition date yet.</div>';
+  const trads = [...new Set(ts.map(t => t.tradition))].sort(), years = ts.map(t => t.composed_year), before = ts.filter(t => t.composed_year < 610).length;
+  const lo = Math.floor(Math.min(...years, 0) / 100) * 100, hi = Math.ceil(Math.max(...years, 700) / 100) * 100, W = 1400, L = 300, X = y => L + (y - lo) / (hi - lo) * (W - L - 24);
+  let y0 = 40, body = '';
+  for (const tr of trads) {
+    const col = {}, dots = ts.filter(t => t.tradition === tr).map(t => { let x = Math.round(X(t.composed_year) / 11) * 11; while ((col[x] || 0) >= 6) x += 11; const k = col[x] = (col[x] || 0) + 1; return [t, x, k]; });   // at most 6 high, then the next column
+    const h = Math.max(...dots.map(d => d[2])) * 11 + 12, base = y0 + h;
+    body += `<text x="0" y="${base - 2}" class="tl-l">${esc(tr)}</text><text x="${L - 16}" y="${base - 2}" text-anchor="end" class="tl-n">${dots.length}</text><line x1="${L - 8}" x2="${W - 12}" y1="${base + 4}" y2="${base + 4}" stroke="#e3ded2"/>` +
+      dots.map(([t, x, k]) => `<a href="#text/${t.id}/${lang}" aria-label="${esc(t.title)}, ${esc(t.composed_label || yr(t.composed_year))}"><circle cx="${x}" cy="${base + 4 - k * 11 + 5}" r="4.6" fill="${tradColor(tr)}" stroke="#fff" stroke-width="1.5" data-tip="${esc(t.title)}|${esc(t.composed_label || yr(t.composed_year))}|${esc(tr)}"/></a>`).join('');
+    y0 = base + 20;
+  }
+  let ticks = ''; for (let y = lo; y <= hi; y += 100) ticks += `<line x1="${X(y)}" x2="${X(y)}" y1="30" y2="${y0 - 8}" stroke="#f0ede5"/><text x="${X(y)}" y="${y0 + 12}" text-anchor="middle" class="tl-n">${y === 0 ? 'AD 1' : yr(y)}</text>`;
+  const cent = {}; ts.forEach(t => { const c = Math.floor(t.composed_year / 100); cent[c] = (cent[c] || 0) + 1; });
+  const top = +Object.keys(cent).sort((a, b) => cent[b] - cent[a])[0], cname = c => c < 0 ? `${-c}${['th', 'st', 'nd', 'rd'][-c < 4 ? -c : 0]} century BC` : `${c + 1}${['th', 'st', 'nd', 'rd'][c + 1 < 4 ? c + 1 : 0]} century AD`;
+  return title + pick +
+    `<div class="stats">${tile(ts.length, 'dated source texts')}${tile(before, `written before the Qur'an (${Math.round(before / ts.length * 100)}%)`)}${tile(yr(years[0]), 'the earliest')}${tile(cent[top], 'from the ' + cname(top) + ', the busiest')}</div>
+    <div class="card scroll"><h2>By tradition</h2><svg class="fit viz" style="min-width:900px" viewBox="0 0 ${W} ${y0 + 24}" role="img" aria-label="Timeline of ${ts.length} source texts by tradition. The same texts are in the list below.">${ticks}<rect x="${X(610)}" y="30" width="${Math.max(X(632) - X(610), 6)}" height="${y0 - 38}" fill="#c9a24a" opacity=".38"/><text x="${X(621)}" y="20" text-anchor="middle" class="tl-q">The Qur'an, AD 610 to 632</text>${body}</svg>
+    <p class="mute">Each dot is one text: point at it for the title, click to open it. Dates are the "presumed composition date" from the database spreadsheet, drawn as one year. ${pool.length - ts.length} ${pool.length - ts.length === 1 ? 'text has' : 'texts have'} no date yet and ${pool.length - ts.length === 1 ? 'is' : 'are'} not shown.</p></div>
+    <div class="card scroll"><h2>The same as a list</h2><table><tr><th>Written</th><th>Source text</th><th>Tradition</th></tr>${ts.map(t => `<tr><td>${esc(t.composed_label || yr(t.composed_year))}</td><td><a href="#text/${t.id}/${lang}">${esc(t.title)}</a></td><td><span class="dot" style="background:${tradColor(t.tradition)}"></span>${esc(t.tradition)}</td></tr>`).join('')}</table></div>`;
+};
+
+V.links = () => {
+  const withTexts = D.fps.filter(f => D.links.some(l => l.focus_point_id === f.id)), at = Math.max(0, withTexts.findIndex(f => f.id === +ui.fp)), fp = withTexts[at], lang = D.myLangs[0] || 'ar';
+  if (!fp) return head('Connections', 'The earlier texts behind each passage of the Qur\'an.') + '<div class="card">No focus point has texts yet.</div>';
+  const ts = [...new Set(D.links.filter(l => l.focus_point_id === fp.id).map(l => l.text_id))].map(id => D.text[id]).filter(t => t && t.kind === 'source').sort((a, b) => (a.composed_year ?? 9999) - (b.composed_year ?? 9999));
+  const others = id => [...new Set(D.links.filter(l => l.text_id === id && l.focus_point_id !== fp.id).map(l => l.focus_point_id))].map(i => D.fps.find(f => f.id === i)).filter(Boolean);
+  const W = 1100, R = 36, H = Math.max(ts.length * R + 28, 150), cut = (s, n) => s.length > n ? s.slice(0, n - 1) + '…' : s, fpName = f => `${f.code}: ${f.title}`, mid = H / 2;
+  const rows = ts.map((t, i) => { const y = 30 + i * R, c = tradColor(t.tradition);
+    return `<g class="ln" data-tip="${esc(t.title)}|${esc(t.composed_label || 'no date yet')}|${esc(t.tradition)}"><rect x="0" y="${y - R / 2}" width="600" height="${R}" fill="transparent"/><path d="M588 ${y}C720 ${y} 720 ${mid} 838 ${mid}" fill="none" stroke="${c}" stroke-width="2" opacity=".5"/><circle cx="582" cy="${y}" r="5.5" fill="${c}" stroke="#fff" stroke-width="2"/><a href="#text/${t.id}/${lang}"><text x="566" y="${y + 5}" text-anchor="end" class="ln-t">${esc(cut(t.title, 54))}</text></a><text x="0" y="${y + 5}" class="tl-n">${esc(t.composed_year == null ? 'no date' : yr(t.composed_year))}</text></g>`; }).join('');
+  const dated = ts.filter(t => t.composed_year != null), first = dated[0], used = [...new Set(ts.map(t => t.tradition))].sort();
+  const multi = D.texts.filter(t => t.kind === 'source').map(t => [t, new Set(D.links.filter(l => l.text_id === t.id).map(l => l.focus_point_id)).size]).filter(x => x[1] > 2).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  return head('Connections', 'Pick a passage of the Qur\'an and see every earlier text behind it, oldest first.') +
+    `<div class="row" style="margin-bottom:14px"><label>Focus point <select id="fp">${D.topics.map(tp => { const fs = withTexts.filter(f => f.topic_id === tp.id); return fs.length ? `<optgroup label="${esc(topicName(tp))}">${fs.map(f => `<option value="${f.id}" ${f.id === fp.id ? 'selected' : ''}>${esc(fpName(f))}</option>`).join('')}</optgroup>` : ''; }).join('')}</select></label><button class="btn" data-act="pickFp" data-v="${withTexts[(at - 1 + withTexts.length) % withTexts.length].id}">Previous</button><button class="btn" data-act="pickFp" data-v="${withTexts[(at + 1) % withTexts.length].id}">Next</button><span class="mute">${at + 1} of ${withTexts.length}</span></div>
+    <div class="stats">${tile(ts.length, ts.length === 1 ? 'source text behind it' : 'source texts behind it')}${tile(used.length, used.length === 1 ? 'tradition' : 'traditions')}${first ? tile(yr(first.composed_year), 'the oldest source') + tile((610 - first.composed_year).toLocaleString(), 'years before the Qur\'an') : ''}</div>
+    <div class="card scroll only-wide"><div class="row between"><h2>${esc(topicName(D.topic[fp.topic_id]))}</h2><span class="row">${used.map(tr => `<span class="key"><span class="dot" style="background:${tradColor(tr)}"></span>${esc(tr)}</span>`).join('')}</span></div>
+      <svg class="fit viz" style="min-width:760px" viewBox="0 0 ${W} ${H}" role="img" aria-label="${ts.length} source texts that connect to ${esc(fpName(fp))}. The same list is in the table below.">${rows}<rect x="838" y="${mid - 46}" width="256" height="92" rx="12" fill="#24406e"/><text x="966" y="${mid - 16}" text-anchor="middle" class="ln-f">${esc(cut(fpName(fp), 30))}</text><text x="966" y="${mid + 6}" text-anchor="middle" class="ln-q">Qur'an ${esc(cut(String(fp.quran_refs || ''), 34))}</text><text x="966" y="${mid + 26}" text-anchor="middle" class="ln-q">${ts.length} ${ts.length === 1 ? 'source' : 'sources'}</text></svg></div>
+    <div class="card scroll"><h2>${esc(fpName(fp))}</h2><p class="mute">${esc(fp.long_title || '')}${fp.quran_refs ? ' · Q ' + esc(fp.quran_refs) : ''}</p><table><tr><th>Source text</th><th>Written</th><th>Tradition</th><th>Also behind</th></tr>${ts.map(t => `<tr><td><a href="#text/${t.id}/${lang}">${esc(t.title)}</a></td><td>${esc(t.composed_label || '')}</td><td><span class="dot" style="background:${tradColor(t.tradition)}"></span>${esc(t.tradition)}</td><td>${others(t.id).map(f => `<button class="chip" data-act="pickFp" data-v="${f.id}">${esc(fpName(f))}</button>`).join(' ')}</td></tr>`).join('')}</table></div>
+    ${multi.length ? `<div class="card"><h2>Sources behind the most passages</h2>${multi.map(([t, n]) => `<div class="row between comment"><a href="#text/${t.id}/${lang}">${esc(t.title)}</a><span class="row"><span class="bar" style="min-width:120px;width:120px"><i style="width:${n / multi[0][1] * 100}%;background:var(--brand)"></i></span><span class="mute">${n} focus points</span></span></div>`).join('')}</div>` : ''}`;
+};
+
+V.brief = async () => {
+  const last = (await q(sb.from('meetings').select('title,starts_at').lt('starts_at', new Date().toISOString()).order('starts_at', { ascending: false }).limit(1)))[0];
+  const since = /^\d{4}-\d{2}-\d{2}$/.test(ui.since || '') ? ui.since : last ? last.starts_at.slice(0, 10) : new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+  const [acts, tickets] = await Promise.all([can('log') ? q(sb.from('activity').select('body,created_at').gte('created_at', since).order('id', { ascending: false }).limit(1000)) : [],
+    can('tickets') ? q(sb.from('tickets').select('id,title,status,priority').neq('status', 'done').order('id')) : []]);
+  const n = re => acts.filter(a => re.test(a.body)).length, old = new Date(Date.now() - 14 * 864e5).toISOString(), busy = ['translating', 'outdated', 'pr1', 'pr2', 'web1', 'web2'];
+  const stuck = D.jobs.filter(j => busy.includes(j.status) && j.updated_at < old && D.text[j.text_id]).sort((a, b) => a.updated_at.localeCompare(b.updated_at));
+  const late = D.jobs.filter(j => j.due && j.due < today() && rank(j.status) < rank('approved') && D.text[j.text_id]);
+  const fresh = D.profiles.filter(p => p.created_at >= since), away = D.away.filter(a => a.to_day >= today());
+  const row = j => `<div class="row between comment"><span><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id].title)}</a> · ${esc(langName(j.lang))} · ${j.assignee ? esc(pname(j.assignee)) : 'nobody assigned'}</span><span class="row">${pill(j.status)}<span class="mute">${j.due && j.due < today() ? 'due ' + esc(j.due) : 'no change since ' + new Date(j.updated_at).toLocaleDateString()}</span></span></div>`;
+  const card = (h, rows, empty) => `<div class="card"><h2>${h} <span class="mute">${rows.length}</span></h2>${rows.slice(0, 12).join('') || `<p class="mute">${empty}</p>`}${rows.length > 12 ? `<p class="mute">And ${rows.length - 12} more.</p>` : ''}</div>`;
+  return head('Meeting page', 'Everything to go through in a meeting, on one page. Nothing to prepare.') +
+    `<div class="row" style="margin-bottom:14px"><label>Since <input type="date" id="since" value="${since}"></label><button class="btn" data-act="print">Print</button>${last ? `<span class="mute">Last meeting: ${esc(last.title)}, ${new Date(last.starts_at).toLocaleDateString()}</span>` : ''}</div>
+    <div class="stats"><div><b>${n(/^started translating/)}</b>translations started</div><div><b>${n(/^sent ".*proofreading/)}</b>sent to proofreading</div><div><b>${n(/^approved/)}</b>checks passed</div><div><b>${n(/^published/)}</b>published</div><div><b>${fresh.length}</b>new ${fresh.length === 1 ? 'person' : 'people'}</div></div>` +
+    card('Stuck for two weeks or more', stuck.map(row), 'Nothing is stuck.') + card('Past its due date', late.map(row), 'Nothing is late.') +
+    (can('tickets') ? card('Open tickets', tickets.map(k => `<div class="row between comment"><a href="#ticket/${k.id}">${esc(k.title)}</a><span class="mute">${TSTAT[k.status]}</span></div>`), 'No open tickets.') : '') +
+    card('Away', away.map(a => `<div class="comment"><b>${esc(pname(a.user_id))}</b> · ${esc(a.from_day)} to ${esc(a.to_day)}${a.note ? ' · ' + esc(a.note) : ''}</div>`), 'Nobody is away.') +
+    (fresh.length ? card('New on the team', fresh.map(p => `<div class="comment"><b>${esc(p.name)}</b></div>`), '') : '');
+};
+
+// When each website language finishes at the pace of the last four weeks.
+function forecastCard() {
+  const site = D.langs.filter(l => l.on_website && l.code !== 'en'), total = D.sources.length, goal = new Date(D.goal.date), cut = new Date(Date.now() - 28 * 864e5).toISOString();
+  if (!can('overview') || !total || !site.length) return '';
+  const weeks = Math.max((goal - Date.now()) / (7 * 864e5), 1), day = d => d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+  return `<div class="card scroll"><h2>When each language finishes at this pace</h2><table><tr><th>Language</th><th>Ready</th><th>Last 4 weeks</th><th>Finishes</th></tr>${site.map(l => {
+    const js = D.jobs.filter(j => j.lang === l.code && ['approved', 'live'].includes(j.status) && D.text[j.text_id]?.kind === 'source' && D.segCount[j.text_id]), pace = js.filter(j => j.updated_at > cut).length / 4, left = total - js.length;
+    const end = pace ? new Date(Date.now() + left / pace * 7 * 864e5) : null;
+    return `<tr><td><b>${esc(l.name)}</b></td><td>${js.length} of ${total}</td><td>${pace ? pace.toFixed(1) + ' a week' : '<span class="mute">none</span>'}</td><td>${!left ? '<span class="pill s-live">Finished</span>' : end ? `${day(end)} <span class="pill ${end <= goal ? 's-approved' : 's-outdated'}">${end <= goal ? 'in time' : Math.ceil((end - goal) / (7 * 864e5)) + ' weeks late'}</span>` : `<span class="mute">needs ${Math.ceil(left / weeks)} a week to make ${day(goal)}</span>`}</td></tr>`; }).join('')}</table></div>`;
+}
+
+// Things worth a thank-you: reached this month, worked out from what is there, nothing stored.
+function milestoneCard(stats) {
+  const out = [], month = new Date(Date.now() - 30 * 864e5).toISOString();
+  for (const s of stats) for (const m of [5000, 2500, 1000, 500, 100]) if (s.sentences >= m && s.sentences - s.this_month < m) {
+    out.push([`${pname(s.person)} has translated ${m.toLocaleString()} sentences`, `Thank you ${pname(s.person)}! You have now translated more than ${m.toLocaleString()} sentences for the project. Every one of them helps someone read these texts in their own language. We are so grateful for you.`]); break; }
+  for (const l of D.langs.filter(l => l.code !== 'en')) for (const tp of D.topics) {
+    const ids = [...new Set(D.fps.filter(f => f.topic_id === tp.id).flatMap(f => D.links.filter(k => k.focus_point_id === f.id).map(k => k.text_id)))].filter(id => D.segCount[id] && D.text[id]?.kind === 'source');
+    const js = ids.map(id => jobOf(id, l.code));
+    if (ids.length && js.every(j => ['approved', 'live'].includes(j.status)) && js.some(j => j.updated_at > month))
+      out.push([`${l.name} has finished "${topicName(tp)}"`, `Wonderful news: every text in "${topicName(tp)}" is now translated and checked in ${l.name}. Thank you to everyone on the ${l.name} team!`]);
+  }
+  MILESTONES = out;
+  return out.length ? `<div class="card"><h2>Milestones this month 🎉</h2>${out.map((m, i) => `<div class="row between comment"><b>${esc(m[0])}</b><button class="btn" data-act="thanks" data-v="${i}">Write a thank-you</button></div>`).join('')}</div>` : '';
+}
+
+function prayerCard(full) {
+  const open = D.prayer.filter(p => !p.answered).sort((a, b) => b.id - a.id), done = D.prayer.filter(p => p.answered).sort((a, b) => b.id - a.id);
+  if (!full && !D.prayer.length) return '';
+  const row = p => `<div class="row between comment"><span>${p.answered ? '<span class="pill s-approved">Answered</span> ' : ''}${esc(p.body)} <span class="mute">· ${esc(pname(p.author))}</span></span>${full && (p.author === D.uid || can('announce')) ? `<span class="row"><button class="x" data-act="prayerDone" data-v="${p.id}" data-l="${p.answered ? '' : '1'}">${p.answered ? 'Not yet answered' : 'Answered'}</button><button class="x" data-act="prayerDrop" data-v="${p.id}">Remove</button></span>` : ''}</div>`;
+  return `<div class="card"><div class="row between"><h2>Prayer and praise</h2>${full ? '<button class="btn" data-act="prayerAdd">Add</button>' : '<a href="#team">See all</a>'}</div>${(full ? [...open, ...done] : [...open.slice(0, 4), ...done.slice(0, 2)]).map(row).join('') || '<p class="mute">Nothing here yet. Add a need or a thank-you for the team to pray over.</p>'}</div>`;
+}
+
+function languageUpdate(l) {
+  const total = D.sources.length, js = D.sources.map(t => jobOf(t.id, l)), c = (...s) => js.filter(j => s.includes(j.status)).length, names = ks => [...new Set(js.flatMap(j => ks.map(k => j[k])).filter(Boolean).map(pname))].sort().join(', ');
+  const topics = D.topics.filter(tp => { const ids = [...new Set(D.fps.filter(f => f.topic_id === tp.id).flatMap(f => D.links.filter(k => k.focus_point_id === f.id).map(k => k.text_id)))].filter(id => D.segCount[id] && D.text[id]?.kind === 'source'); return ids.length && ids.every(id => ['approved', 'live'].includes(jobOf(id, l).status)); }).map(topicName);
+  return [`Intertextual Qur'an Project: ${langName(l)} update, ${new Date().toLocaleDateString([], { month: 'long', year: 'numeric' })}`, '',
+    `${c('approved', 'live')} of ${total} source texts are translated and fully checked (${total ? Math.round(c('approved', 'live') / total * 100) : 0}%). ${c('live')} are published on the website.`,
+    `In progress: ${c('translating', 'outdated')} being translated, ${c('pr1', 'pr2', 'web1', 'web2')} being checked.`,
+    `Topics finished: ${topics.join('; ') || 'none yet'}.`, '',
+    `Translators: ${names(['translated_by']) || 'not recorded yet'}.`, `Proofreaders: ${names(['p1', 'p2', 'w1', 'w2']) || 'not recorded yet'}.`, '',
+    'Every text gets two proofreads and two website checks by different people before it is published.'].join('\n');
+}
+
+V.account = async () => {
+  const me = await q(sb.rpc('my_summary'));
+  const on = D.factors.length, away = D.away.filter(a => a.user_id === D.uid && a.to_day >= today()).sort((a, b) => a.from_day.localeCompare(b.from_day));
+  const roles = D.myRoles.map(r => D.roles.find(x => x.key === r)?.name || r).join(', ') || 'No role yet', langs = !D.myLangs.length ? 'None' : D.myLangs.length === D.langs.length ? 'All' : D.myLangs.map(langName).join(', ');
+  return head('Your account', 'Your sign-in details, your place on the team map and your time away.') +
+    `<div class="two"><div class="card"><h2>You</h2><div class="row" style="margin-bottom:12px">${avatar(D.uid, 'big')}<div><b>${esc(D.me.name)}</b><br><span class="mute">${esc(D.email)}</span></div><button class="btn" data-act="myName" style="margin-left:auto">Edit name</button></div>
+      <div class="row" style="margin-bottom:12px"><label class="btn">${D.me.photo ? 'Change photo' : 'Add a photo'}<input type="file" id="photo" accept="image/*" hidden></label>${D.me.photo ? '<button class="btn" data-act="photoDrop">Remove photo</button>' : ''}<span class="mute">Shown beside your name to the team.</span></div>
+      <table class="kv"><tr><th>Roles</th><td>${esc(roles)}</td></tr><tr><th>Languages</th><td>${esc(langs)}</td></tr><tr><th>On the team map</th><td>${D.me.country ? esc((D.me.city ? D.me.city + ', ' : '') + D.me.country) : '<span class="mute">Not yet</span>'} <button class="chip" data-act="place" data-v="${D.uid}">${D.me.country ? 'Change' : 'Put me on the map'}</button></td></tr></table></div>
+    <div class="card"><h2>Two-step sign-in</h2><p>${on ? '<span class="pill s-approved">On</span> You sign in with your password and a code from your phone.' : '<span class="pill s-outdated">Off</span> Turn it on so a stolen password is not enough to get in.'}${can('accounts') ? ' <b>Admins need it on.</b>' : ''}</p><button class="btn ${on ? '' : 'p'}" data-act="${on ? 'mfaOff' : 'mfaOn'}">${on ? 'Turn it off' : 'Turn it on'}</button></div></div>
+    <div class="stats">${tile(me.sentences.toLocaleString(), 'sentences you translated')}${tile(me.this_month.toLocaleString(), 'of them this month')}${tile(me.translated, 'texts you sent on')}${tile(me.checked, 'texts you checked')}${tile(new Date(me.since).toLocaleDateString([], { month: 'short', year: 'numeric' }), 'on the team since')}</div>
+    <div class="card"><h2>What you did lately</h2>${me.recent.map(a => `<div class="row between comment"><span>You ${esc(a.body)}</span><span class="mute">${new Date(a.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></div>`).join('') || '<p class="mute">Nothing yet. What you translate, check and publish shows here.</p>'}</div>
+    <div class="two"><div class="card"><h2>Notifications</h2><p class="mute">Choose what the bell tells you about. What you switch off is not sent to you at all.</p>${NKINDS.map(([k, l]) => `<label class="check"><input type="checkbox" data-nkind="${k}" ${D.me.muted?.includes(k) ? '' : 'checked'}> ${l}</label>`).join('')}</div>
+    <div class="card"><h2>Time zone</h2><p class="mute">Times in the dashboard are shown in this time zone. Right now it is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} for you.</p><label class="field">Time zone<select id="mytz"><option value="">Same as this device (${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)})</option>${Intl.supportedValuesOf('timeZone').map(z => `<option ${z === D.me.tz ? 'selected' : ''}>${z}</option>`).join('')}</select></label>
+      <h2 style="margin-top:22px">Use it like an app</h2><p class="mute">Install the dashboard on this computer or phone: it gets its own icon and opens in its own window.</p>${matchMedia('(display-mode: standalone)').matches ? '<span class="pill s-approved">Installed</span>' : installEvt ? '<button class="btn p" data-act="install">Install the app</button>' : '<p class="mute">In Chrome or Edge, open the browser menu and choose <b>Install IQP Dashboard</b>. On an iPhone, tap <b>Share</b>, then <b>Add to Home Screen</b>.</p>'}</div></div>
+    <div class="card"><h2>Change your password</h2>${D.me.own_password ? '' : '<p class="note">You are still using the password you were given. Choose your own so only you know it.</p>'}<form id="pwform" class="narrow"><label class="field">Current password<input type="password" name="old" required autocomplete="current-password"></label><label class="field">New password (at least 10 characters)<input type="password" name="pw" required minlength="10" autocomplete="new-password"></label><label class="field">New password again<input type="password" name="pw2" required autocomplete="new-password"></label><p class="mute">You stay signed in here. Anywhere else you are signed in is signed out.</p><p class="err" id="pwerr"></p><button class="btn p">Change password</button></form></div>
+    <div class="card"><div class="row between"><h2>Time away</h2><button class="btn" data-act="addAway">Add dates</button></div>${away.map(a => `<div class="row between comment"><span>${esc(a.from_day)} to ${esc(a.to_day)}${a.note ? ' · <span class="mute">' + esc(a.note) + '</span>' : ''}</span><button class="x" data-act="dropAway" data-v="${a.id}">Remove</button></div>`).join('') || '<p class="mute">No time away planned. Add your dates so nothing is assigned to you while you are gone.</p>'}</div>
+    <div class="card"><h2>Sign out</h2><p class="mute">Sign out here, or everywhere at once if you left the dashboard open on another computer or phone.</p><div class="row"><button class="btn" data-act="signout">Sign out on this device</button><button class="btn d" data-act="signoutAll">Sign out everywhere</button></div></div>`;
+};
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'pwform') return;
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  try {
+    if (f.pw !== f.pw2) throw Error('The two new passwords are not the same');
+    await q(sb.rpc('change_my_password', { old_password: f.old, new_password: f.pw })); toast('Password changed'); document.activeElement?.blur(); go();
+  } catch (err) { $('#pwerr').textContent = err.message; }
+});
+
+V.search = async () => {
+  const term = (ui.sq || '').trim(), like = '%' + term.replace(/[%_\\]/g, '\\$&') + '%', lang = D.myLangs[0] || 'ar';
+  let out = '<div class="card">Type at least two letters in the search box at the top, then press Enter. It looks in the English texts, the translations, comments, tickets, the focus points behind Connections, the dated sources on the Timeline and the Motif tracker.</div>';
+  if (term.length >= 2) {
+    const has = v => String(v ?? '').toLowerCase().includes(term.toLowerCase());
+    const fpsHit = PAGES.links[1]() ? D.fps.filter(f => (has(f.code) || has(f.title) || has(f.long_title) || has(f.quran_refs)) && D.links.some(l => l.focus_point_id === f.id)).slice(0, 20) : [];
+    const dated = PAGES.timeline[1]() ? D.texts.filter(t => t.kind === 'source' && t.composed_year != null && (has(t.title) || has(t.tradition) || has(t.composed_label))).sort((a, b) => a.composed_year - b.composed_year).slice(0, 20) : [];
+    const motifs = PAGES.motifs[1]() ? (await all('motifs')).filter(m => has(m.name) || has(m.notes)).slice(0, 20) : [];
+    const [en, tr, cm, t1, t2] = await Promise.all([
+      q(sb.from('segments').select('text_id,n,body').ilike('body', like).limit(40)),
+      q(sb.from('segment_translations').select('lang,body,segments!inner(text_id,n)').ilike('body', like).limit(40)),
+      q(sb.from('job_comments').select('body,job_id').ilike('body', like).limit(20)),
+      can('tickets') ? q(sb.from('tickets').select('id,title,body').ilike('title', like).limit(20)) : [],
+      can('tickets') ? q(sb.from('tickets').select('id,title,body').ilike('body', like).limit(20)) : []]);
+    const titles = D.texts.filter(t => t.title.toLowerCase().includes(term.toLowerCase())).slice(0, 20), tk = [...new Map([...t1, ...t2].map(k => [k.id, k])).values()];
+    const sec = (h, rows) => rows.length ? `<div class="card"><h2>${h} <span class="mute">${rows.length}</span></h2>${rows.map(r => `<div class="comment">${r}</div>`).join('')}</div>` : '';
+    out = sec('Text titles', titles.map(t => `<a href="#text/${t.id}/${lang}">${snip(t.title, term)}</a>`)) +
+      sec('English texts', en.filter(x => D.text[x.text_id]).map(x => `<a href="#text/${x.text_id}/${lang}"><b>${esc(D.text[x.text_id].title)}</b></a> · section ${x.n}<br>${snip(x.body, term)}`)) +
+      sec('Translations', tr.filter(x => D.text[x.segments.text_id]).map(x => `<a href="#text/${x.segments.text_id}/${x.lang}"><b>${esc(D.text[x.segments.text_id].title)}</b></a> · ${esc(langName(x.lang))} · section ${x.segments.n}<br><span dir="auto">${snip(x.body, term)}</span>`)) +
+      sec('Comments', cm.map(x => { const j = D.jobs.find(k => k.id === x.job_id); return j ? `<a href="#text/${j.text_id}/${j.lang}"><b>${esc(D.text[j.text_id]?.title)}</b></a> · ${esc(langName(j.lang))}<br>${snip(x.body, term)}` : snip(x.body, term); })) +
+      sec('Connections', fpsHit.map(f => `<a href="#links" data-act="openFp" data-v="${f.id}"><b>${snip(f.code + ': ' + f.title, term)}</b></a> · ${new Set(D.links.filter(l => l.focus_point_id === f.id).map(l => l.text_id)).size} sources${f.quran_refs ? ' · Q ' + snip(f.quran_refs, term) : ''}${f.long_title ? '<br>' + snip(f.long_title, term) : ''}`)) +
+      sec('Timeline', dated.map(t => `<span class="mute">${snip(t.composed_label || yr(t.composed_year), term)}</span> · <a href="#text/${t.id}/${lang}"><b>${snip(t.title, term)}</b></a> · <span class="dot" style="background:${tradColor(t.tradition)}"></span>${snip(t.tradition, term)}`).concat(dated.length ? ['<a href="#timeline">Open the timeline</a>'] : [])) +
+      sec('Motif tracker', motifs.map(m => `<a href="#motifs"><b>${snip(m.name, term)}</b></a>${m.notes ? '<br>' + snip(m.notes, term) : ''}`)) +
+      sec('Tickets', tk.map(k => `<a href="#ticket/${k.id}"><b>${snip(k.title, term)}</b></a>${k.body ? '<br>' + snip(k.body, term) : ''}`)) ||
+      '<div class="card">Nothing found for that.</div>';
+  }
+  return head(term.length >= 2 ? `Results for “${esc(term)}”` : 'Search', 'Type in the box at the top of any page. You only see what you are allowed to see.') +
+    out;
+};
+V.help = () => {
+  try { localStorage.setItem('iqp-welcomed-' + D.uid, '1'); } catch { }
+  const h = D.help, all = can('overview'), vid = (k, l) => h[k] ? `<a class="btn" href="${esc(h[k])}" target="_blank" rel="noopener">Watch the video: ${l}</a>` : '';
+  const step = xs => '<ol class="steps-list">' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>', qa = xs => xs.map(([q, a]) => `<details class="qa"><summary>${q}</summary><p>${a}</p></details>`).join('');
+  const card = (t, body, extra = '') => `<div class="card"><div class="row between"><h2>${t}</h2>${extra}</div>${body}</div>`;
+  return head('Help', 'How the dashboard works. Use the buttons below to jump to the part you need.') +
+    card('Start here', step(['Click your name at the bottom of the menu and <b>choose your own password</b>.', 'On the same page, turn on <b>two-step sign-in</b>. It takes a minute and keeps your account safe.', 'Put yourself on the team map with <b>Put me on the map</b>.', 'Open <b>My work</b>: everything waiting for you is there.', 'The bell at the top right shows what is new for you.'])) +
+    card('Finding your way', `<table class="kv"><tr><th>The menu</th><td>Pages are in groups: Work, Texts, Explore, Team and Reports. Click a group name to fold it away. You only see the pages your role needs.</td></tr><tr><th>Search</th><td>The box at the top of every page looks in the English texts, the translations, comments and tickets. Press <kbd>/</kbd> to jump to it.</td></tr><tr><th>Notifications</th><td>The bell at the top right. It only shows what concerns your roles and languages.</td></tr><tr><th>Your account</th><td>Click your name at the bottom of the menu: password, two-step sign-in, your place on the map and your time away.</td></tr><tr><th>Long pages</th><td>A row of buttons under the title jumps to each part of the page.</td></tr></table>`) +
+    (can('translate') || all ? card('Translating', step(['Open <b>Translate</b>. Texts assigned to you, and texts whose English changed, come first.', 'Translate section by section. Each section saves by itself when you leave it, and your typing is kept even if the connection drops.', 'Read the yellow notes under a section: agreed glossary words, missing numbers, a Bible quote, or the same sentence translated differently elsewhere.', 'A sentence that was already translated in another text is filled in for you. Check it and keep it or change it.', 'Already have a translation in Word? Use <b>Paste an earlier translation</b> and it goes into the right sections.', 'When every section is done, press <b>Send to proofreading</b>. It tells you if a section is still empty.']) + `<p class="mute">Useful buttons on a text: <b>Compare with</b> shows another finished language beside the English. <b>Reading view</b> shows the whole text as running prose. <b>Earlier versions</b> shows what changed and lets you put an older version back.</p>`, vid('translate', 'how to translate')) : '') +
+    (can('proofread') || all ? card('Proofreading', step(['Open <b>Proofread</b>. Every text gets two proofreads and two website checks, each by a different person. You never check your own translation.', 'Use <b>Comment on this section</b> to point at one sentence. You can change the wording there as a suggestion: the translator sees what changed and accepts it with one click.', 'Write <b>@Name</b> in a comment to notify someone.', 'Press <b>Approve</b> if it is good. If the language has a checklist, you tick each line first.', 'Press <b>Ask for changes</b> to send it back. Your open comments go with it.']), vid('proofread', 'how to proofread')) : '') +
+    (can('assign') || all ? card('Leading a language', step(['<b>Sets of texts</b>: texts go out in sets. <b>Assign the whole set</b> gives every text in it to one person with one due date.', '<b>Translator pack</b> on a set downloads a Word file with instructions, the glossary and the texts, ready to send to a new translator.', 'On any text, open <b>Notes for your language</b> to write a style guide and the checklist proofreaders confirm before approving.', 'Someone who is away shows as "away" when you assign. People add their dates on their account page.', '<b>Share to read</b> on a text makes a link for someone outside the team, such as a pastor, to read it for 30 days.'])) : '') +
+    (can('accounts') || can('publish') || all ? card('Running the project', `<table class="kv"><tr><th>New people</th><td><b>People and roles</b>, then <b>Create account</b>. Choose their first set and you get a welcome message to send them.</td></tr><tr><th>Publishing</th><td><b>Publish</b> lists texts that passed all four checks. <b>Take off the website</b> on a text removes it again without losing it.</td></tr><tr><th>The spreadsheet</th><td>The database spreadsheet stays the master copy. <b>Sheet check</b> lists what to fix in it, with the cell, and every English change made here that still needs copying into it.</td></tr><tr><th>Meetings</th><td><b>Meeting page</b> gathers what is stuck, what is late, open tickets and who is away since the last meeting.</td></tr><tr><th>Reports</th><td>The board report, credits for the website and an update for supporters are ready to copy. <b>Overview</b> shows when each language finishes at the current pace.</td></tr></table>`, vid('tour', 'the full tour')) : '') +
+    card('Exploring the texts', `<table class="kv"><tr><th>Timeline</th><td>Every dated source text from the earliest to the Qur'an, by tradition. Filter by topic.</td></tr><tr><th>Connections</th><td>Pick a passage of the Qur'an and see every earlier text behind it, and which other passages each source feeds.</td></tr><tr><th>Motif tracker</th><td>Follow a motif from text to text, and mark where it is missing.</td></tr><tr><th>Our team</th><td>The world map with a star for everyone on the team.</td></tr></table>`) +
+    card('Keyboard shortcuts', `<table class="kv"><tr><th><kbd>/</kbd></th><td>Jump to the search box</td></tr><tr><th><kbd>Ctrl</kbd> <kbd>Enter</kbd></th><td>Next section while translating (<kbd>Shift</kbd> goes back)</td></tr><tr><th><kbd>Ctrl</kbd> <kbd>S</kbd></th><td>Save the draft</td></tr><tr><th><kbd>Tab</kbd></th><td>On a new page, the first press offers "Skip to the page"</td></tr></table>`) +
+    card('Questions people ask', qa([
+      ['I forgot my password.', 'Ask Mary or another admin. They set a new one for you under People and roles, and you choose your own again after signing in.'],
+      ['The English changed after I translated it.', 'The text comes back to you marked "Needs update". Only the sections that changed are marked; the rest of your translation is kept.'],
+      ['I closed the page before saving.', 'Each section saves when you leave it, and what you were typing is kept in your browser. Open the text again and it is there.'],
+      ['Can I work in Word?', 'Yes. Download the text or the whole set for Word, translate there, then use Paste an earlier translation on each text.'],
+      ['Who can see my translation?', 'Your team for that language, the leads and the admins. Nothing is on the website until it passed two proofreads and two website checks and an admin published it.'],
+      ['I will be away for a while.', 'Add the dates on your account page. You show as away when texts are assigned.'],
+      ['Something looks wrong in a source text.', 'Open a ticket from that text with Open a ticket. It goes to the people who look after the English.']])) +
+    card('Something not working?', `<p>Open a ticket under <b>Tickets</b>, or from the text you are on with <b>Open a ticket</b>. Say what you did and what you expected.</p>${can('languages') ? '<button class="btn" data-act="helpLinks">Set the video links</button>' : ''}`);
 };
 
 V.notes = () => (D.myRoles.length ? '' : '<div class="note"><b>You don\'t have access yet.</b> Ask Mary or Abd to give you a role.</div>') +
@@ -517,24 +941,99 @@ function login(msg, email = '') {
   };
 }
 
+// The second step: a code from the authenticator app.
+function code2(factors, msg) {
+  $('#root').innerHTML = `<div class="auth"><section class="auth-art" aria-hidden="true"><img src="../final/iqp-logo.png" alt=""><p class="auth-quote">The Intertextual Qur'an Project</p></section>
+    <section class="auth-form"><form id="codeForm"><h1>One more step</h1><p class="sub">Type the 6-digit code from the authenticator app on your phone.</p>
+    <label class="field">Code<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" autofocus></label>
+    <p class="err" role="alert">${msg ? esc(msg) : ''}</p><button class="btn p wide">Continue</button>
+    <p class="mute help">Lost your phone? Ask an admin to reset two-step sign-in for you. <button type="button" class="x" data-act="signout">Sign out</button></p></form></section></div>`;
+  $('#codeForm').onsubmit = async e => {
+    e.preventDefault();
+    const code = new FormData(e.target).get('code').trim();
+    const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: factors[0].id, code });
+    if (error) code2(factors, error.code === 'mfa_verification_failed' || /invalid|expired/i.test(error.message) ? 'That code is not right. Try the newest one.' : error.message); else go();
+  };
+}
+
 // ---------- router ----------
+let turn = 0;   // goes up with every page the person opens, so a slower live refresh never replaces a newer page
+// Only the newest call draws: signing in, a click and a link can each start one, and an older, slower one
+// must not draw over the page the person is already using.
+// The menu, in groups. A page not named here lands in the last group, so a new page is never lost.
+const GROUPS = [['', ['overview', 'mine']], ['Work', ['sets', 'translate', 'proofread', 'publish', 'tickets']],
+  ['Texts', ['tracker', 'texts', 'wording', 'manuscripts', 'bibles', 'sheets', 'sheet']], ['Explore', ['timeline', 'links', 'motifs']],
+  ['Team', ['map', 'team', 'brief', 'people']], ['Reports', ['reports', 'log']]];
 async function go() {
+  const mine = ++turn;
   try {
-    D = await load();
+    const d = await load();
+    if (mine !== turn) return;
+    D = d;
     if (!D) return login();
+    if (D.need2) { const f = D.need2; D = null; return code2(f); }
+    goLive();
     let [page, a, b] = location.hash.slice(1).split('/');
-    if (page === 'text') return shell(await V.text(+a, b));
-    if (page === 'ticket') return shell(await V.ticket(+a));
-    if (!PAGES[page] || !PAGES[page][1]()) page = Object.keys(PAGES).find(k => PAGES[k][1]());
-    shell('<p class="loading">Loading…</p>');
-    shell(await V[page]());
+    if (page !== 'text' && page !== 'ticket') {
+      if (!PAGES[page] || !PAGES[page][1]()) page = Object.keys(PAGES).find(k => PAGES[k][1]());
+      shell('<div class="loading" role="status" aria-label="Loading"><i></i><i></i><i></i></div>');
+    }
+    const html = page === 'text' ? await V.text(+a, b) : page === 'ticket' ? await V.ticket(+a) : await V[page]();
+    if (mine === turn) shell(html);
   } catch (e) {
+    if (mine !== turn) return;
     console.error(e);
-    $('#root').innerHTML = `<div class="login card"><h1>Something went wrong</h1><p class="err">${esc(e.message)}</p><button class="btn" onclick="location.reload()">Try again</button></div>`;
+    $('#root').innerHTML = navigator.onLine ? `<div class="login card"><h1>Something went wrong</h1><p class="err">${esc(e.message)}</p><a class="btn" href="">Try again</a></div>` : `<div class="login card"><h1>You are offline</h1><p>The dashboard needs a connection to load your work. Anything you were typing is kept in this browser.</p><a class="btn" href="">Try again</a></div>`;
   }
 }
 window.addEventListener('hashchange', go);
-sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_IN' && !D) go(); if (ev === 'SIGNED_OUT') login(); });
+
+// ---------- live updates ----------
+// When someone else changes something, the open page is redrawn in place. Never while the person is typing,
+// has unsaved text, or has a dialog open: then it waits until they are done.
+// ponytail: every change reloads the page's data; fine for a team this size, load single rows if it grows past ~50 people online
+let live = null, online = [], timer;
+const LIVE = ['jobs', 'activity', 'notifications', 'tickets', 'ticket_comments', 'job_comments', 'announcements', 'meetings', 'meeting_replies', 'text_sets'];
+const busy = () => $('dialog[open], .app.open, .sugg') || document.activeElement?.matches('main input, main textarea, main select, header input') ||
+  [...document.querySelectorAll('main textarea, main input[type=text]')].some(t => t.value !== t.defaultValue);
+const soon = (ms = 700) => { clearTimeout(timer); timer = setTimeout(refresh, ms); };
+async function refresh() {
+  if (!D) return;
+  if (busy() || document.hidden) return soon(3000);
+  const mine = turn, page = location.hash.slice(1).split('/');
+  try {
+    const next = await load();
+    if (!next || mine !== turn) return;
+    D = { ...D, ...next };
+    const k = PAGES[page[0]]?.[1]() ? page[0] : Object.keys(PAGES).find(x => PAGES[x][1]());
+    const html = page[0] === 'text' ? await V.text(+page[1], page[2]) : page[0] === 'ticket' ? await V.ticket(+page[1]) : await V[k]();
+    if (mine !== turn) return;
+    if (busy()) return soon(3000);
+    const can = 'a,button,input,select,textarea', at = [...document.querySelectorAll(can)].indexOf(document.activeElement);
+    const y = scrollY, xs = [...document.querySelectorAll('.scroll, .grid')].map(e => [e.scrollLeft, e.scrollTop]);
+    shell(html);
+    document.querySelectorAll('.scroll, .grid').forEach((e, i) => { if (xs[i]) [e.scrollLeft, e.scrollTop] = xs[i]; });
+    scrollTo(0, y);
+    if (at >= 0) document.querySelectorAll(can)[at]?.focus({ preventScroll: true });
+  } catch (e) { console.error(e); }   // the page they have stays; the next change or click tries again
+}
+function paintOnline() {
+  const box = $('#online'); if (!box) return;
+  const who = online.filter(id => id !== D.uid && D.person[id]);
+  box.innerHTML = who.length ? `<span class="mute">Online now</span>${who.slice(0, 6).map(id => avatar(id, '', `title="${esc(pname(id))}" aria-label="${esc(pname(id))}"`)).join('')}${who.length > 6 ? `<span class="mute">+${who.length - 6}</span>` : ''}` : '';
+}
+async function goLive() {
+  if (live || !D.myRoles.length) return;
+  const ch = live = sb.channel('team', { config: { private: true, presence: { key: D.uid } } });
+  await sb.realtime.setAuth();
+  for (const table of LIVE) ch.on('postgres_changes', { event: '*', schema: 'public', table }, () => soon());
+  let before = false;
+  ch.on('presence', { event: 'sync' }, () => { online = Object.keys(ch.presenceState()); paintOnline(); })
+    .subscribe(s => { if (s !== 'SUBSCRIBED') return; ch.track({}); if (before) soon(); before = true; });   // after a lost connection, catch up
+}
+function stopLive() { clearTimeout(timer); if (live) sb.removeChannel(live); live = null; online = []; }
+
+sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_IN' && !D) go(); if (ev === 'SIGNED_OUT') { stopLive(); login(); } });
 
 // ---------- dialogs ----------
 const F = (n, l, v = '', ph = '', type = 'text') => `<label class="field">${l}<input type="${type}" name="${n}" value="${esc(v)}" placeholder="${esc(ph)}" required></label>`;
@@ -559,21 +1058,156 @@ function form(title, fields, btn, fn) {
 }
 
 // ---------- actions ----------
+// The job for a text in a language, made on first use (comments can come before anyone starts translating).
+async function jobId(textId, lang) {
+  let j = jobOf(textId, lang);
+  if (!j.id) j = (await q(sb.from('jobs').select('*').eq('text_id', textId).eq('lang', lang).maybeSingle())) || j;
+  if (!j.id) throw Error('Comments open once translation has started');
+  return j.id;
+}
 const segBodies = () => [...document.querySelectorAll('textarea[data-seg]')].map(t => ({ segment_id: +t.dataset.seg, body: t.value }));
 const fpOptions = sel => D.fps.map(f => `<option value="${f.id}" ${f.id === sel ? 'selected' : ''}>${esc(topicName(D.topic[f.topic_id]) + ' · ' + f.code + ': ' + f.title)}</option>`).join('');
 const sheetById = id => D.sheets.find(s => s.id === +id);
 const saveSheet = s => q(sb.from('sheets').update({ cols: s.cols, rows: s.rows, updated_at: new Date().toISOString() }).eq('id', s.id));
 
 const ACT = {
-  async signout() { await sb.auth.signOut(); D = null; login(); return false; },
+  back() { history.length > 1 ? history.back() : location.hash = 'texts'; return false; },
+  history(d) {
+    const vs = D.versions.filter(v => v.segment_id === +d.v);
+    $('#dlg').innerHTML = `<form method="dialog"><h2>Versions of this section</h2><p class="mute">Newest first. Every save is kept. <ins>Added</ins> and <del>removed</del> words are marked.</p>${vs.map((v, i) => `<div class="comment"><b>${esc(pname(v.author))}</b> <span class="mute">${new Date(v.created_at).toLocaleString()}${i === 0 ? ' · current' : ''}</span><div class="src" dir="auto">${vs[i + 1] ? diff(vs[i + 1].body, v.body) : esc(v.body)}</div>${d.l && i ? `<button class="btn" value="${v.id}">Put this one back</button>` : ''}</div>`).join('')}<div class="row"><button class="btn" value="no">Close</button></div></form>`;
+    const dl = $('#dlg');
+    dl.onclose = () => { const v = vs.find(x => String(x.id) === dl.returnValue), box = document.querySelector(`textarea[data-seg="${d.v}"]`); if (v && box) { box.value = v.body; toast('Put back. Save the draft to keep it.'); } dl.onclose = null; };
+    dl.showModal(); return false;
+  },
+  segComment(d) {
+    const cur = document.querySelector(`textarea[data-seg="${d.v}"]`)?.value ?? D.tr[d.v]?.body ?? '';
+    form('Comment on section ' + esc(d.n), `<label class="field">Comment<textarea name="body" style="min-height:90px" placeholder="Write @Name to notify someone"></textarea></label>${cur ? `<label class="field">Suggest different wording (optional): change the translation below<textarea name="proposal" dir="auto" style="min-height:110px">${esc(cur)}</textarea></label>` : ''}`, 'Post comment', async f => {
+      const proposal = f.proposal && f.proposal.trim() !== cur.trim() ? f.proposal.trim() : null, body = f.body.trim() || (proposal ? 'Suggested wording' : '');
+      if (!body) throw Error('Write a comment or change the wording');
+      await q(sb.from('job_comments').insert({ job_id: await jobId(+d.t, d.l), segment_id: +d.v, body, proposal })); toast(proposal ? 'Suggestion sent' : 'Comment posted');
+    }); return false;
+  },
+  async acceptProposal(d) { await q(sb.rpc('accept_proposal', { comment: +d.v })); try { for (const k of Object.keys(localStorage)) if (k.startsWith('iqp-draft-')) localStorage.removeItem(k); } catch { } toast('The suggested wording is in'); },
+  async unpublish(d) { if (!confirm('Take this translation off the website? It stays here, ready to publish again.')) return false; await q(sb.rpc('unpublish_job', { job: +d.v })); toast('Taken off the website'); },
+  async copy(d) { await navigator.clipboard.writeText($(d.v).value); toast('Copied'); return false; },
+  addAway() {
+    form('When are you away?', `<div class="row"><label class="field">From<input type="date" name="from" required value="${today()}"></label><label class="field">Until<input type="date" name="to" required value="${today()}"></label></div><label class="field">Note (optional)<input type="text" name="note" placeholder="e.g. holiday"></label>`, 'Save', async f => {
+      if (f.to < f.from) throw Error('The end date is before the start date');
+      await q(sb.from('away').insert({ from_day: f.from, to_day: f.to, note: f.note || '' })); toast('Saved');
+    }); return false;
+  },
+  async dropAway(d) { await q(sb.from('away').delete().eq('id', +d.v)); },
+  helpLinks() {
+    const h = D.help, row = (k, l) => `<label class="field">${l}<input type="url" name="${k}" value="${esc(h[k] || '')}" placeholder="https://" pattern="https://.+"></label>`;
+    form('Video links', '<p class="mute">Paste the sharing link of each video, for example from Google Drive.</p>' + row('translate', 'How to translate') + row('proofread', 'How to proofread') + row('tour', 'Full tour (admins only)'), 'Save links', async f => {
+      await q(sb.from('settings').upsert({ key: 'help_videos', value: { translate: f.translate, proofread: f.proofread, tour: f.tour } })); toast('Links saved');
+    }); return false;
+  },
+  async sortComment(d) { await q(sb.rpc('sort_comment', { comment: +d.v, done: !!d.l })); toast(d.l ? 'Marked as sorted' : 'Reopened'); },
+  pasteOld(d) {
+    form('Paste an earlier translation', '<p class="mute">Paste the whole translation of this text, for example from a Word file. If it has the same number of sentences as the English, each one goes into its section and is saved as a draft. If not, it is shown above the sections for you to copy from.</p><label class="field">Translation<textarea name="body" required dir="auto" style="min-height:220px"></textarea></label>', 'Bring it in', async f => {
+      const parts = sentences(f.body), boxes = [...document.querySelectorAll('textarea[data-seg]')];
+      if (parts.length !== boxes.length) { sessionStorage.setItem(earlierKey(d.v, d.l), f.body.trim()); toast(`${parts.length} sentences, the English has ${boxes.length}. It is shown above the sections.`); return; }
+      if (boxes.some(b => b.value.trim()) && !confirm('Some sections already have a translation. Replace them? The old ones stay in Earlier versions.')) return;
+      await q(sb.rpc('save_translation', { t: +d.v, l: d.l, parts: boxes.map((b, i) => ({ segment_id: +b.dataset.seg, body: parts[i] })) }));
+      sessionStorage.removeItem(earlierKey(d.v, d.l)); clearDrafts(d.l); toast('Saved as a draft. Check each section before sending it on.');
+    }); return false;
+  },
+  langNotes(d) {
+    form('Notes for ' + esc(langName(d.l)), `<p class="mute">Shown on every text in this language: agreed spellings, tone, how to write names and references.</p><label class="field">Notes<textarea name="body" dir="auto" style="min-height:220px">${esc(D.lang[d.l].notes)}</textarea></label>`, 'Save notes', async f => { await q(sb.rpc('set_language_notes', { l: d.l, body: f.body })); toast('Notes saved'); }); return false;
+  },
+  // A file Word opens, for people who proofread on paper or offline: one text, or every text of a set.
+  // ponytail: an HTML file named .doc, which Word and Google Docs open; a real .docx needs a library
+  async word(d) {
+    const ids = d.s ? D.setItems.filter(i => i.set_id === +d.s).map(i => i.text_id).filter(id => D.segCount[id]) : [+d.v];
+    if (!ids.length) return toast('Nothing to download yet', true), false;
+    const dir = D.lang[d.l].rtl ? ' dir="rtl"' : '', ln = esc(langName(d.l));
+    const parts = await Promise.all(ids.map(async id => {
+      const segs = await q(sb.from('segments').select('id,n,body').eq('text_id', id).order('n')), trs = await q(sb.from('segment_translations').select('segment_id,body').eq('lang', d.l).in('segment_id', segs.map(x => x.id)));
+      const tr = Object.fromEntries(trs.map(x => [x.segment_id, x.body]));
+      return `<h2>${esc(D.text[id].title)}</h2><p>${ln}: ${STATUS[jobOf(id, d.l).status]}</p><table border="1" cellpadding="6" style="border-collapse:collapse;width:100%"><tr><th>#</th><th width="40%">English</th><th width="40%">${ln}</th><th>Notes</th></tr>${segs.map(x => `<tr valign="top"><td>${x.n}</td><td>${esc(x.body)}</td><td${dir}>${esc(tr[x.id] || '')}</td><td></td></tr>`).join('')}</table>`;
+    }));
+    const name = d.s ? D.sets.find(x => x.id === +d.s).name : D.text[ids[0]].title, a = document.createElement('a');
+    if (d.pack) {
+      const g = (await q(sb.from('sheets').select('cols,rows').ilike('name', 'glossary').limit(1)))[0], L = D.lang[d.l], set = D.sets.find(x => x.id === +d.s), col = n => g ? g.cols.findIndex(c => String(c).trim().toLowerCase() === n) : -1, en = col('english'), tc = col(L.name.toLowerCase());
+      const terms = en < 0 || tc < 0 ? [] : g.rows.filter(r => String(r[en] ?? '').trim() && String(r[tc] ?? '').trim()), list = t => '<ul>' + t.split('\n').filter(x => x.trim()).map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>';
+      parts.unshift(`<h1>${esc(name)}</h1><p><b>Translator pack · ${ln} · ${ids.length} texts${set?.due ? ' · due ' + esc(set.due) : ''}</b></p>
+        <h2>How to work</h2><ol><li>Translate sentence by sentence into the ${ln} column. Keep one sentence per row.</li><li>Keep brackets, numbers and Bible references exactly as in the English.</li><li>Use the agreed words from the glossary below.</li><li>Write questions in the Notes column.</li><li>When you are done, paste each text into the dashboard with "Paste an earlier translation", or send this file back.</li></ol>
+        ${L.notes ? '<h2>Notes for ' + ln + '</h2>' + list(L.notes) : ''}${L.checklist ? '<h2>What the proofreaders will check</h2>' + list(L.checklist) : ''}
+        ${terms.length ? `<h2>Glossary</h2><table border="1" cellpadding="6" style="border-collapse:collapse"><tr><th>English</th><th>${ln}</th></tr>${terms.map(r => `<tr><td>${esc(r[en])}</td><td${dir}>${esc(r[tc])}</td></tr>`).join('')}</table>` : ''}`);
+    }
+    a.href = URL.createObjectURL(new Blob(['\ufeff<html><head><meta charset="utf-8"><title>' + esc(name) + '</title></head><body style="font-family:Arial">' + parts.join('<br>') + '</body></html>'], { type: 'application/msword' }));
+    a.download = ((d.pack ? 'Translator pack - ' : '') + name + ' (' + langName(d.l) + ')').replace(/[\\/:*?"<>|]+/g, ' ') + '.doc'; a.click(); return false;
+  },
+  dropEarlier(d) { sessionStorage.removeItem(earlierKey(d.v, d.l)); },
+  // Opens the real website page and puts this translation into the text's card. Nothing is saved or published.
+  // ponytail: reaches into the site's page, so it only works while the dashboard and site share an address; a ?preview= mode in the site if they split
+  async preview(d) {
+    const t = D.text[+d.v], fp = textFps(t.id)[0]?.fp, rtl = D.lang[d.l].rtl;
+    if (!fp) return toast('This text is not on any focus point yet', true), false;
+    const body = [...document.querySelectorAll('textarea[data-seg]')].map(b => b.value.trim()).filter(Boolean).join(' ') ||
+      (await q(sb.from('segment_translations').select('body,segments!inner(n,text_id)').eq('lang', d.l).eq('segments.text_id', t.id))).sort((a, b) => a.segments.n - b.segments.n).map(x => x.body).join(' ');
+    if (!body) return toast('Nothing translated yet to preview', true), false;
+    const w = window.open('../final/', '_blank');
+    if (!w) return toast('Allow pop-ups for the dashboard to see the preview', true), false;
+    // The site finds its pages in its own copy of the spreadsheet, so look the text up there rather than trusting our address.
+    let page = null;
+    for (let i = 0; i < 80 && !page; i++) {
+      await new Promise(r => setTimeout(r, 250));
+      let M; try { M = w.eval('typeof MODEL === "undefined" ? null : MODEL'); } catch { }
+      const ns = M?.nodes?.filter(n => n.antecedents.some(a => a.title.trim() === t.title.trim()));
+      if (ns) { page = ns.find(n => n.slug === fp.slug) || ns[0]; if (!page) break; }
+    }
+    if (!page) { w.close(); return toast('This text is not on the website yet, so there is nothing to preview', true), false; }
+    w.location.hash = 'm/' + page.slug;
+    for (let i = 0; i < 60; i++) {
+      await new Promise(r => setTimeout(r, 250));
+      const card = [...(w.document?.querySelectorAll('.card') || [])].find(c => c.querySelector('.card-title')?.textContent.trim() === t.title.trim());
+      const field = card && [...card.querySelectorAll('.field')].find(x => x.querySelector('.fk')?.textContent.trim() === 'Source Text');
+      if (!field) continue;
+      const v = field.querySelector('.fv'); v.textContent = body; v.dir = rtl ? 'rtl' : 'auto'; v.style.textAlign = rtl ? 'right' : '';
+      card.dataset.open = 'true'; card.querySelector('.tile-head')?.setAttribute('aria-expanded', 'true');
+      const bar = w.document.createElement('div');
+      bar.textContent = `Preview of the ${langName(d.l)} translation of "${t.title}". Nothing here is published.`;
+      bar.style.cssText = 'position:sticky;top:0;z-index:99;background:#9b2c2c;color:#fff;padding:10px 16px;font:15px system-ui;text-align:center';
+      w.document.body.prepend(bar); card.scrollIntoView({ block: 'center' }); return false;
+    }
+    toast('Could not find this text on the website page', true); return false;
+  },
+  async mfaOn() {
+    for (const x of (await q(sb.auth.mfa.listFactors())).all.filter(x => x.status !== 'verified')) await q(sb.auth.mfa.unenroll({ factorId: x.id }));
+    const e = await q(sb.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Phone' }));
+    form('Turn on two-step sign-in', `<p>1. Open an authenticator app on your phone (Google Authenticator, Microsoft Authenticator or similar) and scan this code.</p>
+      <p class="center"><img src="${esc(e.totp.qr_code)}" alt="QR code to scan" width="200" height="200" style="background:#fff;padding:8px"></p>
+      <p class="mute">Can't scan? Type this key into the app instead: <b style="word-break:break-all">${esc(e.totp.secret)}</b></p>
+      <label class="field">2. Type the 6-digit code the app shows<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>`, 'Turn it on', async f => {
+      await q(sb.auth.mfa.challengeAndVerify({ factorId: e.id, code: f.code.trim() })); toast('Two-step sign-in is on');
+    }); return false;
+  },
+  async mfaOff() {
+    if (can('accounts') && !confirm('Admins need two-step sign-in. Turn it off anyway?')) return false;
+    if (!can('accounts') && !confirm('Turn off two-step sign-in?')) return false;
+    for (const x of D.factors) await q(sb.auth.mfa.unenroll({ factorId: x.id }));
+    await sb.auth.refreshSession(); toast('Two-step sign-in is off'); go(); return false;
+  },
+  async resetMfa(d) { if (!confirm(`Switch off two-step sign-in for ${D.person[d.v].name}? They can sign in with their password and set it up again.`)) return false; await q(sb.rpc('reset_second_step', { person: d.v })); toast('Reset'); },
+  async install() { installEvt.prompt(); await installEvt.userChoice; installEvt = null; return true; },
+  async photoDrop() { await q(sb.rpc('set_my_photo', { img: null })); toast('Photo removed'); },
+  myName() { form('Your name', `<label class="field">Name<input type="text" name="name" required maxlength="60" value="${esc(D.me.name)}"></label><label class="field">Initials (up to 3 letters, shown in the tracker)<input type="text" name="initials" maxlength="3" value="${esc(D.me.initials || '')}"></label>`, 'Save', async f => { await q(sb.rpc('set_my_name', { new_name: f.name, new_initials: f.initials })); toast('Saved'); }); return false; },
+  async signoutAll() { if (!confirm('Sign out on every device, including this one?')) return false; stopLive(); await sb.auth.signOut({ scope: 'global' }); D = null; login(); return false; },
+  async signout() { stopLive(); await sb.auth.signOut({ scope: 'local' }); D = null; login(); return false; },
   openFp(d) {
     const xs = fpTexts(+d.v).filter(x => D.segCount[x.text_id]);
     if (xs.length === 1) location.hash = `text/${xs[0].text_id}/${d.l}`;
     else { ui.topic = String(D.fps.find(f => f.id === +d.v).topic_id); ui.lang = d.l; saveUi(); location.hash = 'texts'; }
     return false;
   },
-  async saveTr(d) { await q(sb.rpc('save_translation', { t: +d.v, l: d.l, parts: segBodies() })); toast('Draft saved'); },
-  async submitTr(d) { await q(sb.rpc('save_translation', { t: +d.v, l: d.l, parts: segBodies() })); await q(sb.rpc('submit_job', { t: +d.v, l: d.l })); toast('Sent to the proofreaders'); },
+  async saveTr(d) { await q(sb.rpc('save_translation', { t: +d.v, l: d.l, parts: segBodies() })); clearDrafts(d.l); toast('Draft saved'); },
+  async submitTr(d) {
+    const empty = [...document.querySelectorAll('textarea[data-seg]')].map((t, i) => t.value.trim() ? 0 : i + 1).filter(Boolean);
+    if (empty.length) { document.querySelectorAll('textarea[data-seg]')[empty[0] - 1].focus(); return toast(`Section${empty.length > 1 ? 's' : ''} ${empty.join(', ')} ${empty.length > 1 ? 'are' : 'is'} still empty`, true), false; }
+    await q(sb.rpc('save_translation', { t: +d.v, l: d.l, parts: segBodies() })); await q(sb.rpc('submit_job', { t: +d.v, l: d.l })); clearDrafts(d.l); toast('Sent to the proofreaders');
+  },
   async suggest(d) {
     const rows = await q(sb.rpc('suggestions', { seg: +d.v, l: d.l }));
     const box = $('#sg-' + d.v), rtl = D.lang[d.l].rtl ? 'rtl' : '';
@@ -583,17 +1217,60 @@ const ACT = {
   useSugg(d) { const r = $('#sg-' + d.v)._rows[+d.i]; document.querySelector(`textarea[data-seg="${d.v}"]`).value = r.translation; toast('Copied. Adjust what is different.'); return false; },
   async comment(d) {
     const v = $('#cm').value.trim(); if (!v) return toast('Write a comment first', true), false;
-    let j = jobOf(+d.v, d.l);
-    if (!j.id) j = (await q(sb.from('jobs').select('*').eq('text_id', +d.v).eq('lang', d.l).maybeSingle())) || j;
-    if (!j.id) return toast('Comments open once translation has started', true), false;
-    await q(sb.from('job_comments').insert({ job_id: j.id, body: v })); toast('Comment posted');
+    await q(sb.from('job_comments').insert({ job_id: await jobId(+d.v, d.l), body: v })); toast('Comment posted');
   },
-  async approve(d) { await q(sb.rpc('approve_job', { job: +d.v })); toast('Approved'); },
+  // ponytail: the checklist is asked in the browser only; enforce it in approve_job if someone skips it on purpose
+  async approve(d) {
+    const list = (D.lang[d.l]?.checklist || '').split('\n').map(x => x.trim()).filter(Boolean);
+    if (!list.length) { await q(sb.rpc('approve_job', { job: +d.v })); toast('Approved'); return; }
+    form('Before you approve', '<p class="mute">Tick each one to confirm.</p>' + list.map((x, i) => `<label class="ck"><input type="checkbox" name="c${i}" required> ${esc(x)}</label>`).join(''), 'Approve', async () => { await q(sb.rpc('approve_job', { job: +d.v })); toast('Approved'); }); return false;
+  },
+  langChecklist(d) {
+    form('Approval checklist for ' + esc(langName(d.l)), `<p class="mute">One line each. Proofreaders tick every line before they can approve a text in this language. Leave it empty for no checklist.</p><label class="field">Checklist<textarea name="body" dir="auto" style="min-height:180px" placeholder="Names are spelled the agreed way&#10;Citations follow the agreed form">${esc(D.lang[d.l].checklist)}</textarea></label>`, 'Save checklist', async f => { await q(sb.rpc('set_language_checklist', { l: d.l, body: f.body })); toast('Checklist saved'); }); return false;
+  },
+  async place(d) {
+    WORLD ||= await import('./world.js');
+    const p = D.person[d.v];
+    form(p.id === D.uid ? 'Where are you?' : 'Where is ' + esc(p.name) + '?', `<p class="mute">The team sees your star on the map. Only the country is needed.</p><label class="field">Country<input type="text" name="country" list="countries" required value="${esc(p.country)}" autocomplete="off"></label><datalist id="countries">${Object.keys(WORLD.PLACES).map(c => `<option value="${esc(c)}">`).join('')}</datalist><label class="field">City (optional)<input type="text" name="city" maxlength="80" value="${esc(p.city)}"></label>`, 'Save', async f => {
+      const c = Object.keys(WORLD.PLACES).find(k => k.toLowerCase() === f.country.trim().toLowerCase());
+      if (!c) throw Error('Choose a country from the list');
+      await q(sb.rpc('set_place', { person: p.id, country: c, city: f.city })); toast('On the map');
+    }); return false;
+  },
+  openFp(d) { ui.fp = d.v; saveUi(); location.hash = 'links'; return false; },
+  pickFp(d) { ui.fp = d.v; saveUi(); scrollTo(0, 0); },
+  thanks(d) { form('A thank-you to send', `<label class="field">Message<textarea name="body" style="min-height:150px">${esc(MILESTONES[+d.v][1])}</textarea></label>`, 'Copy', async f => { await navigator.clipboard.writeText(f.body); toast('Copied'); }); return false; },
+  prayerAdd() { form('Prayer and praise', '<label class="field">A need, or something to give thanks for<textarea name="body" required maxlength="600" style="min-height:110px"></textarea></label>', 'Add', async f => { await q(sb.from('prayer').insert({ body: f.body.trim() })); toast('Added'); }); return false; },
+  async prayerDone(d) { await q(sb.from('prayer').update({ answered: !!d.l }).eq('id', +d.v)); },
+  async prayerDrop(d) { await q(sb.from('prayer').delete().eq('id', +d.v)); },
+  sheetCsv() { csv('IQP sheet check', [['Sheet', 'Cell', 'Text', 'What to look at'], ...D.sheetReport.items.map(x => [x.sheet, x.cell, x.title, x.problem])]); return false; },
+  async share(d) {
+    let s = (await q(sb.from('shares').select('token,expires_at').eq('job_id', +d.v).gt('expires_at', new Date().toISOString()).limit(1)))[0];
+    if (!s) s = await q(sb.from('shares').insert({ job_id: +d.v }).select('token,expires_at').single());
+    form('A link to read this text', `<p class="mute">Anyone with this link can read this one text beside its translation, without an account, and nothing else. It stops working on ${new Date(s.expires_at).toLocaleDateString()}.</p><label class="field">Link<input type="text" name="url" readonly value="${esc(new URL('read.html#' + s.token, location.href).href)}"></label><button type="button" class="btn d" data-act="unshare" data-v="${s.token}">Stop sharing now</button>`, 'Copy link', async f => { await navigator.clipboard.writeText(f.url); toast('Link copied'); });
+    return false;
+  },
+  async unshare(d) { await q(sb.from('shares').delete().eq('token', d.v)); $('#dlg').close(); toast('That link no longer works'); return false; },
+  reading() { ui.read = !ui.read; saveUi(); },
+  fillq(d) { const b = $('#q'); b.value = d.v; b.dispatchEvent(new Event('input', { bubbles: true })); return false; },
+  print() { window.print(); return false; },
+  assignSet(d) {
+    const texts = D.setItems.filter(i => i.set_id === +d.v).map(i => i.text_id).filter(id => D.segCount[id]), people = D.profiles.filter(p => D.userLangs.some(x => x.user_id === p.id && x.lang === d.l && x.level === 'main'));
+    if (!texts.length) return toast('This set has no texts with English yet', true), false;
+    form(`Assign all ${texts.length} texts in ${esc(langName(d.l))}`, `<label class="field">Person<select name="who" required><option value="">Choose</option>${people.map(p => { const a = D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}">${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + esc(a.from_day) : 'until ' + esc(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due<input type="date" name="due"></label><p class="mute">Texts already being checked or finished keep going as they are; they are only given the new person and date.</p>`, 'Assign', async f => {
+      for (const id of texts) {
+        let j = jobOf(id, d.l).id;
+        if (!j) j = (await q(sb.from('jobs').insert({ text_id: id, lang: d.l }).select('id').single())).id;
+        await q(sb.rpc('assign_job', { job: j, who: f.who, due_on: f.due || null }));
+      }
+      toast(`${texts.length} texts assigned`);
+    }); return false;
+  },
   async changes(d) { await q(sb.rpc('request_changes', { job: +d.v, note: $('#cm').value })); toast('Sent back to the translator'); },
   async publish(d) { await q(sb.rpc('publish_job', { job: +d.v })); toast('Published'); },
   assign(d) {
     const j = jobOf(+d.v, d.l), people = D.profiles.filter(p => D.userLangs.some(x => x.user_id === p.id && x.lang === d.l && x.level === 'main'));
-    form('Assign', `<label class="field">Person<select name="who"><option value="">Nobody</option>${people.map(p => `<option value="${p.id}" ${p.id === j.assignee ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label><label class="field">Due<input type="date" name="due" value="${esc(j.due || '')}"></label>`, 'Save', async f => {
+    form('Assign', `<label class="field">Person<select name="who"><option value="">Nobody</option>${people.map(p => { const a = awayOn(p.id, today()) || D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}" ${p.id === j.assignee ? 'selected' : ''}>${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + esc(a.from_day) : 'until ' + esc(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due<input type="date" name="due" value="${esc(j.due || '')}"></label>`, 'Save', async f => {
       let id = j.id;
       if (!id) id = (await q(sb.from('jobs').insert({ text_id: +d.v, lang: d.l }).select('id').single())).id;
       await q(sb.rpc('assign_job', { job: id, who: f.who || null, due_on: f.due || null }));
@@ -788,12 +1465,18 @@ const ACT = {
       toast(f.name + ' updated');
     }); return false;
   },
-  addPerson() {
+  async addPerson() {
+    const sets = (await all('text_sets')).filter(x => x.status !== 'done'), items = await all('text_set_items');
     form('Create account', F('name', 'Name') + F('email', 'Project email', '', 'name@intertextualquran.com', 'email') +
       F('password', 'Password (at least 10 characters)', newPassword()) +
       `<p><b>Roles</b></p>${checks('roles', D.roles.map(r => [r.key, r.name]), ['translator'])}${langChecks([], [])}
-      <p class="mute">Send them the email and password yourself. They can sign in straight away.</p>`, 'Create account', async (f, fd) => {
-      await q(sb.rpc('create_account', { email: f.email, password: f.password, name: f.name, roles: fd.getAll('roles'), langs: fd.getAll('langs'), maybe: fd.getAll('maybe') }));
+      ${sets.length ? `<div class="row"><label class="field" style="flex:1">First set to assign (optional)<select name="set"><option value="">None</option>${sets.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label><label class="field">Due<input type="date" name="due"></label></div>` : ''}
+      <p class="mute">Next you get a welcome message to send them, with their sign-in details.</p>`, 'Create account', async (f, fd) => {
+      const id = await q(sb.rpc('create_account', { email: f.email, password: f.password, name: f.name, roles: fd.getAll('roles'), langs: fd.getAll('langs'), maybe: fd.getAll('maybe') })), lang = fd.getAll('langs')[0], set = sets.find(x => x.id === +f.set);
+      const texts = set && lang ? items.filter(i => i.set_id === set.id).map(i => i.text_id).filter(t => D.segCount[t]) : [];
+      for (const t of texts) { let j = jobOf(t, lang).id; if (!j) j = (await q(sb.from('jobs').insert({ text_id: t, lang }).select('id').single())).id; await q(sb.rpc('assign_job', { job: j, who: id, due_on: f.due || null })); }
+      const msg = `Hi ${f.name}, welcome to the Intertextual Qur'an Project team! 🎉\n\nYour dashboard: ${location.href.split('#')[0]}\nEmail: ${f.email}\nPassword: ${f.password}\n\nWhen you sign in, please choose your own password under "Your account". The Help page shows how everything works in a few minutes.${texts.length ? `\n\nYour first texts are waiting for you under "My work": ${set.name} (${texts.length} texts${f.due ? ', due ' + f.due : ''}).` : ''}\n\nSo glad to have you with us!`;
+      setTimeout(() => form('Welcome message for ' + esc(f.name), `<p class="mute">Send this to them yourself. The password is not shown again.</p><label class="field">Message<textarea name="body" style="min-height:300px">${esc(msg)}</textarea></label>`, 'Copy', async g => { await navigator.clipboard.writeText(g.body); toast('Copied'); }), 400);
       toast('Account created for ' + f.email);
     }); return false;
   },
@@ -822,10 +1505,22 @@ document.addEventListener('click', async e => {
   finally { if (b.isConnected) b.disabled = false; }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('.app.open')) { ACT.drawer(); $('.menu-btn').focus(); } });
+// A photo is cut to a square and shrunk to 160px in the browser, so only a few kilobytes are stored.
+async function smallPhoto(file) {
+  const bmp = await createImageBitmap(file), side = Math.min(bmp.width, bmp.height), c = Object.assign(document.createElement('canvas'), { width: 160, height: 160 });
+  c.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 160, 160);
+  return c.toDataURL('image/jpeg', 0.82);
+}
 document.addEventListener('change', async e => {
+  if (e.target.id === 'photo' && e.target.files[0]) { try { await q(sb.rpc('set_my_photo', { img: await smallPhoto(e.target.files[0]) })); toast('Photo saved'); go(); } catch (x) { toast(x.message?.includes('decode') || x.name === 'InvalidStateError' ? 'That file is not a picture' : x.message, true); } return; }
+  if (e.target.id === 'mytz') { await q(sb.rpc('set_my_tz', { zone: e.target.value || null })); toast('Time zone saved'); return go(); }
+  if (e.target.dataset.nkind) { const off = [...document.querySelectorAll('[data-nkind]')].filter(b => !b.checked).map(b => b.dataset.nkind); await q(sb.rpc('set_my_muted', { kinds: off })); D.me.muted = off; return toast('Saved'); }
   const t = e.target;
   try {
-    if (['tm', 'jl', 'topic', 'tf', 'lang', 'set'].includes(t.id)) { ui[t.id] = t.value; saveUi(); return go(); }
+    if (t.dataset.copied) { await q(sb.from('english_edits').update({ copied: t.checked }).eq('id', +t.dataset.copied)); toast(t.checked ? 'Ticked off' : 'Marked as not copied'); return; }
+    if (['tm', 'jl', 'topic', 'tf', 'lang', 'set', 'cmp', 'fp', 'ul', 'since', 'ttopic'].includes(t.id)) { ui[t.id] = t.value; saveUi(); return go(); }
+    if (t.id === 'hq') { ui.sq = t.value; if (location.hash === '#search') return go(); location.hash = '#search'; return; }
+    if (t.id === 'bm') { ui.bm = t.value; return go(); }
     if (t.id === 'tz') { ui.tz = +t.value; saveUi(); return go(); }
     if (t.id === 'tlang') { location.hash = `text/${t.dataset.v}/${t.value}`; return; }
     if (t.dataset.cell) { const [id, i, j] = t.dataset.cell.split(',').map(Number), s = sheetById(id); s.rows[i][j] = t.value; await saveSheet(s); return; }
@@ -838,10 +1533,43 @@ document.addEventListener('change', async e => {
   } catch (err) { toast(err.message, true); go(); }
 });
 document.addEventListener('input', e => {
+  if (e.target.dataset.seg) { try { localStorage.setItem(draftKey(e.target.dataset.seg, location.hash.split('/')[2]), e.target.value); } catch { } return; }
   if (e.target.id !== 'q') return;
   const v = e.target.value.toLowerCase();
+  document.querySelectorAll('table.long').forEach(t => { t.classList.remove('long'); t.nextElementSibling?.remove(); });
   document.querySelectorAll('[data-s]').forEach(x => x.hidden = !x.dataset.s.includes(v));
   document.querySelectorAll('tr.grp').forEach(g => { let n = g.nextElementSibling, on = false; while (n && !n.classList.contains('grp')) { if (!n.hidden) on = true; n = n.nextElementSibling; } g.hidden = !on; });
+});
+
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  if (e.key === '/' && !t.matches?.('input, textarea, select, [contenteditable]') && !$('dialog[open]')) { e.preventDefault(); return $('#hq')?.focus(); }
+  if (!t.dataset?.seg || !(e.ctrlKey || e.metaKey)) return;
+  if (e.key === 's') { e.preventDefault(); $('[data-act=saveTr]')?.click(); }
+  if (e.key === 'Enter') { e.preventDefault(); const xs = [...document.querySelectorAll('textarea[data-seg]')]; xs[xs.indexOf(t) + (e.shiftKey ? -1 : 1)]?.focus(); }
+});
+const tipBox = document.createElement('div'); tipBox.id = 'tip'; tipBox.setAttribute('role', 'tooltip'); document.body.append(tipBox);
+function tipShow(e) {
+  const m = e.target.closest?.('[data-tip]') || e.target.querySelector?.('[data-tip]');
+  if (!m) return tipBox.classList.remove('on');
+  const [a, ...rest] = m.dataset.tip.split('|'); tipBox.textContent = '';
+  const b = document.createElement('b'); b.textContent = a; tipBox.append(b);
+  for (const r of rest) { const d = document.createElement('span'); d.textContent = r; tipBox.append(d); }
+  const box = m.getBoundingClientRect(), x = e.clientX ?? box.left + box.width / 2, y = e.clientY ?? box.top;
+  tipBox.classList.add('on'); tipBox.style.left = Math.max(8, Math.min(x + 14, innerWidth - tipBox.offsetWidth - 8)) + 'px'; tipBox.style.top = Math.max(8, y - tipBox.offsetHeight - 12) + 'px';
+}
+document.addEventListener('pointermove', tipShow); document.addEventListener('focusin', tipShow);
+document.addEventListener('focusout', () => tipBox.classList.remove('on')); addEventListener('hashchange', () => tipBox.classList.remove('on')); addEventListener('scroll', () => tipBox.classList.remove('on'), true);
+document.addEventListener('toggle', e => { const g = e.target; if (!g.classList?.contains('navgrp') || localStorage.getItem('iqp-mini') === '1') return; (ui.shut ||= {})[g.dataset.g] = !g.open; saveUi(); }, true);
+document.addEventListener('focusout', async e => {
+  const t = e.target;
+  if (!t.dataset?.seg || t.value === t.defaultValue || e.relatedTarget?.closest?.('[data-act=saveTr],[data-act=submitTr]')) return;
+  const [, id, lang] = location.hash.slice(1).split('/'), v = t.value;
+  try {
+    await q(sb.rpc('save_translation', { t: +id, l: lang, parts: [{ segment_id: +t.dataset.seg, body: v }] }));
+    if (t.isConnected && t.value === v) t.defaultValue = v;
+    try { localStorage.removeItem(draftKey(t.dataset.seg, lang)); } catch { }
+  } catch { toast('Could not save just now. Your typing is kept on this computer.', true); }
 });
 
 go();

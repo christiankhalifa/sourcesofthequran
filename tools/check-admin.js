@@ -64,7 +64,7 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
       p = await as(who); await open(p, `text/${T.id}/ar`);
       await btn(p, label); await settle(p);
       check(await status() === next, `${who}: ${label} -> ${await status()}`);
-      if (next === 'web2') check(await p.getByRole('button', { name: 'Approve website check 2' }).count() === 0 && (await p.locator('.note').innerText()).includes('different person'), 'arp1 cannot do website check 2 after check 1 (UI)');
+      if (next === 'web2') check(await p.getByRole('button', { name: 'Approve website check 2' }).count() === 0 && await p.locator('.note', { hasText: 'different person' }).count() === 1, 'arp1 cannot do website check 2 after check 1 (UI)');
       await p.context().close();
     }
     p = await as('arp2'); await open(p, `text/${T.id}/ar`);
@@ -109,7 +109,7 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
     await p.locator('.sugg').first().waitFor();
     await btn(p, 'Copy into this section');
     check((await p.locator('textarea[data-seg]').first().inputValue()).startsWith('ترجمة تجريبية'), 'similar translation copied into the new text');
-    const notes = await p.locator('nav a[href="#notes"] .count').innerText().catch(() => '0');
+    const notes = await p.locator('header a[href="#notes"] .count').innerText().catch(() => '0');
     check(+notes >= 2, `bella has ${notes} unread notifications (live + English changed)`);
 
     // ticket from a translator reaches the managers

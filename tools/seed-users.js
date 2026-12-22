@@ -15,7 +15,7 @@ const PEOPLE = [
   ['bella', 'Bella', 'IM', ['translator'], ['ar']], ['ct', 'CT', 'CT', ['translator'], ['el']], ['pa', 'PA', 'PA', ['translator'], ['ms']],
   ['sv', 'SV', 'SV', ['translator'], ['ml', 'ru']], ['cv', 'CV', 'CV', ['translator'], ['pt']], ['ab', 'AB', 'AB', ['translator'], ['pt']], ['ep', 'EP', 'EP', ['translator'], ['ur']],
   ['arp1', 'Arabic proofreader 1', 'P1', ['proofreader'], ['ar']], ['arp2', 'Arabic proofreader 2', 'P2', ['proofreader'], ['ar']],
-  ['sharu', 'Sharu', 'SH', ['web'], []], ['tom', 'Tom', 'TM', ['web'], []],
+  ['sharu', 'Sharu', 'SH', ['web', 'admin'], []], ['tom', 'Tom', 'TM', ['web'], []],
   ['bob', 'Bob', 'BO', ['translator'], ['ru'], ['fr']],   // Russian, and possibly French (Mary, 16 Dec)
 ];
 const sheet = (name, cols, rows, position) => ({ name, cols, rows: rows.map(r => cols.map((_, i) => r[i] || '')), position });

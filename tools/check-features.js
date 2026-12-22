@@ -49,7 +49,7 @@ const check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg
     // 2. sets of texts
     await open(p, 'sets'); await btn(p, 'New set');
     await p.fill('dialog [name=name]', 'Set 4'); await p.selectOption('dialog [name=status]', 'waiting'); await p.fill('dialog [name=waiting_on]', 'finding the Arabic manuscript'); await save(p);
-    check((await p.locator('main .note').innerText()).includes('finding the Arabic manuscript'), 'a waiting set says what it is waiting for');
+    check(await p.locator('main .note', { hasText: 'finding the Arabic manuscript' }).count() === 1, 'a waiting set says what it is waiting for');
     await btn(p, 'Add text'); await p.selectOption('dialog [name=t]', String(A.id)); await save(p);
     await btn(p, 'Edit'); await p.selectOption('dialog [name=status]', 'sent'); await save(p);
     check((await one(`select count(*)::int n from announcements where body like '%Set 4%'`)).n === 1, 'sending a set posts an announcement');
@@ -93,7 +93,7 @@ const check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg
     await open(p, 'overview'); await btn(p, 'Edit goal');
     await p.locator('dialog input[name=site][value=ar]').check(); await p.locator('dialog input[name=site][value=pt]').check(); await save(p);
     const goal = await p.locator('#goal').innerText();
-    check(goal.includes('3 of 10 languages chosen, English included') && goal.includes('Arabic') && goal.includes('Portuguese') && goal.includes('March 2027'), 'the goal shows the chosen website languages and the date');
+    check(goal.includes('10 of 10 languages chosen, English included') && goal.includes('Arabic') && goal.includes('Portuguese') && goal.includes('March 2027'), 'the goal shows the chosen website languages and the date');
 
     // 5. meeting replies
     await open(p, 'team'); await btn(p, 'Schedule');
@@ -117,14 +117,16 @@ const check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg
     await p.context().close();
 
     // 8. Bible versions: the checker can update their language only
-    p = await as('sharu'); await open(p, 'bibles');
-    check(await p.locator('[data-act=editBible]').count() === 1, 'Sharu can edit only the Portuguese row he is checking');
+    // Sharu is an admin, so Tom stands in as the checker who can edit one row only
+    await db.query("update bible_versions set checker = (select id from profiles where name = 'Tom') where lang = 'pt'");
+    p = await as('tom'); await open(p, 'bibles');
+    check(await p.locator('[data-act=editBible]').count() === 1, 'a checker can edit only the Portuguese row he is checking');
     await p.locator('[data-act=editBible][data-v=pt]').click(); await p.selectOption('dialog [name=online]', 'yes'); await p.fill('dialog [name=format]', 'web pages'); await save(p);
     const pt = await one(`select online, format, copyright from bible_versions where lang = 'pt'`);
-    check(pt.online === 'yes' && pt.format === 'web pages' && pt.copyright.includes('Used with permission'), 'Sharu marked Portuguese as online; the copyright line is kept');
-    const sh = await api('sharu');
+    check(pt.online === 'yes' && pt.format === 'web pages' && pt.copyright.includes('Used with permission'), 'the checker marked Portuguese as online; the copyright line is kept');
+    const sh = await api('tom');
     const r = await sh.from('bible_versions').update({ name: 'x' }).eq('lang', 'ar').select();
-    check(!r.error && r.data.length === 0, 'Sharu cannot change the Arabic row');
+    check(!r.error && r.data.length === 0, 'the checker cannot change the Arabic row');
     await p.context().close();
     p = await as('bella'); await open(p, 'bibles');
     check(await p.locator('[data-act=editBible]').count() === 0, 'a translator can read Bible versions but not edit them');

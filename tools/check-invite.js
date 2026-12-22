@@ -37,7 +37,7 @@ const check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg
     const id = (await db.query('select id from auth.users where email = $1', [email])).rows[0].id;
 
     p = await signin(email, 'first-password-1');
-    check((await p.locator('header').innerText()).includes('Urdu') && await p.locator('nav a[href="#translate"]').count() === 1, 'new person signs in as a Urdu translator');
+    check((await p.locator('aside .me').innerText()).includes('Urdu') && await p.locator('nav a[href="#translate"]').count() === 1, 'new person signs in as a Urdu translator');
     check(await p.locator('nav a[href="#people"]').count() === 0, 'a translator has no People page');
 
     p = await signin('mary@intertextualquran.com', PW);
@@ -63,17 +63,18 @@ const check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg
     const su = await c.auth.signUp({ email: `x${Date.now()}@intertextualquran.com`, password: 'a-long-password-1' });
     check(!!su.error, 'sign-up through the API is off: ' + (su.error && su.error.message));
     const as = async who => { const x = createClient(API, KEY, { auth: { persistSession: false } }); await x.auth.signInWithPassword({ email: who + '@intertextualquran.com', password: PW }); return x; };
-    const bella = await as('bella'), abd = await as('abd'), sharu = await as('sharu');
+    const bella = await as('bella'), abd = await as('abd'), tom = await as('tom');
     const r1 = await bella.rpc('create_account', { email: 'z@intertextualquran.com', password: 'a-long-password-1', name: 'Z', roles: ['admin'], langs: [] });
     check(!!r1.error, 'a translator cannot create accounts: ' + (r1.error && r1.error.message));
     check(!!(await bella.rpc('set_password', { person: id, password: 'a-long-password-1' })).error, 'a translator cannot set passwords');
-    check(!!(await sharu.rpc('set_password', { person: id, password: 'a-long-password-1' })).error, 'the web team cannot set passwords');
+    check(!!(await tom.rpc('set_password', { person: id, password: 'a-long-password-1' })).error, 'the web team cannot set passwords');
     check(!(await abd.rpc('set_password', { person: id, password: 'third-password-3' })).error, 'abd can set passwords');
     check(errs.length === 0, 'no page errors ' + JSON.stringify(errs));
   } catch (e) { fail.push('FAIL stopped: ' + e.message.split('\n')[0]); }
   finally {
     await b.close();
     await db.query('delete from auth.users where email = $1', [email]);
+    await db.query("delete from activity where body = 'created an account for New Translator'");
     await db.end();
   }
   console.log([...out, ...fail].join('\n'));

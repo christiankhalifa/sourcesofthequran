@@ -4,7 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<!-- connect-src: when config.js gets the hosted project, put that exact address here too, as https:// and wss://. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src http://127.0.0.1:54321 ws://127.0.0.1:54321; object-src 'none'; base-uri 'none'; form-action 'self'">
 <title>IQP Dashboard</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#1b2a4e">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -30,6 +37,7 @@ main a{color:var(--brand)}
 <div id="root"><p class="loading" style="padding:30px">Loading…</p></div>
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
+<script src="supabase.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>
