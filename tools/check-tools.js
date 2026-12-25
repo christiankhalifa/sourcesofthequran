@@ -154,7 +154,7 @@ if (totp('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59000) !== '287082') throw Error('t
     await bp.click('[data-act=saveTr]'); await bp.locator('#toast.on', { hasText: 'Draft saved' }).waitFor();
     check(await bp.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('iqp-draft-')).length) === 0, 'and is cleared once it is saved');
     const [dl] = await Promise.all([bp.waitForEvent('download'), bp.click('main [data-act=word]')]), doc = require('fs').readFileSync(await dl.path(), 'utf8');
-    check(dl.suggestedFilename().endsWith('(Arabic).doc') && doc.includes('<table') && doc.includes(TAG + ' auto') && doc.includes(segs[1].body.slice(0, 20).replace(/&/g, '&amp;')), 'a text downloads as a Word file with English and translation side by side');
+    check(dl.suggestedFilename().endsWith('(Arabic).docx') && doc.startsWith('PK') && doc.includes('<w:tbl>') && doc.includes(TAG + ' auto') && doc.includes(segs[1].body.slice(0, 20).replace(/&/g, '&amp;')), 'a text downloads as a Word file with English and translation side by side');
     await mp.goto(BASE + '#reports'); await mp.locator('h2', { hasText: 'Workload' }).waitFor();
     check(await mp.locator('h2', { hasText: 'Progress toward the goal' }).count() === 1 && await mp.locator('svg polyline').count() === 1, 'Reports shows the workload and progress toward the goal');
     if (await one("select 1 x from jobs where text_id = 319 and lang = 'ar'")) throw Error('text 319 already has Arabic work; the glossary check needs it empty');
@@ -264,6 +264,12 @@ if (totp('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59000) !== '287082') throw Error('t
     await mp.goto(BASE + '#overview'); await mp.locator('#hq').fill('Abraham'); await mp.locator('#hq').press('Enter'); await mp.locator('h2', { hasText: 'Connections' }).waitFor();
     check(await mp.locator('h2', { hasText: 'Timeline' }).count() === 1 && await mp.locator('[data-act=openFp]').count() > 0, 'search also finds focus points for Connections and dated sources for the Timeline');
     check((await (await fetch(BASE + 'manifest.json')).json()).icons.length === 2 && (await fetch(BASE + 'sw.js')).ok && await mp.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())), 'the dashboard can be installed as an app');
+    // ---------- manuscripts: three kinds of reference, links are web addresses only, files are for editors ----------
+    const msRow = await ok(mary.from('manuscripts').insert({ name: TAG + ' ms', links: [{ kind: 'scan', label: 'BL Add MS 1', url: 'https://example.org/scan' }, { kind: 'transcription', label: 'Witztum 193', url: '' }] }).select('id').single());
+    check(!!(await mary.from('manuscripts').update({ links: [{ kind: 'scan', label: 'x', url: 'javascript:alert(1)' }] }).eq('id', msRow.id).select()).error && !!(await mary.from('manuscripts').update({ links: [{ kind: 'other', label: 'x', url: '' }] }).eq('id', msRow.id).select()).error, 'a manuscript link must be a web address and one of the three kinds');
+    const up = await mary.storage.from('manuscripts').upload(msRow.id + '/' + TAG + '.txt', new Blob(['scan']), { contentType: 'text/plain' });
+    check(!up.error && !!(await bella.storage.from('manuscripts').upload(msRow.id + '/' + TAG + '-b.txt', new Blob(['x']))).error && !!(await bella.from('manuscript_files').insert({ manuscript_id: msRow.id, path: 'x', name: 'x' })).error && !(await bella.storage.from('manuscripts').createSignedUrl(msRow.id + '/' + TAG + '.txt', 60)).error, 'editors add manuscript files, everyone on the team can open them, a translator cannot add one');
+    await mary.storage.from('manuscripts').remove([msRow.id + '/' + TAG + '.txt']); await db.query('delete from manuscripts where id = $1', [msRow.id]);
     check(/your own place/i.test(await err(bella.rpc('set_place', { person: ids.sv, country: 'Syria', city: '' }))), 'people set only their own place on the map');
     await ok(mary.rpc('set_place', { person: ids.bella, country: 'Singapore', city: TAG }));
     await mp.goto(BASE + '#map'); await mp.locator('.map svg').waitFor();
@@ -292,7 +298,7 @@ if (totp('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59000) !== '287082') throw Error('t
     await mp.goto(BASE + '#sets'); await mp.locator('.card', { hasText: TAG + ' set' }).waitFor();
     const [pk] = await Promise.all([mp.waitForEvent('download'), mp.locator('.card', { hasText: TAG + ' set' }).locator('[data-pack]').click()]);
     const pack = require('fs').readFileSync(await pk.path(), 'utf8');
-    check(pk.suggestedFilename().startsWith('Translator pack') && pack.includes('How to work') && pack.includes('<table'), 'a translator pack downloads with instructions and the texts');
+    check(pk.suggestedFilename().startsWith('Translator pack') && pack.includes('How to work') && pack.startsWith('PK') && pack.includes('<w:tbl>'), 'a translator pack downloads with instructions and the texts');
     await mp.goto(BASE + '#brief'); await mp.locator('h2', { hasText: 'Stuck for two weeks' }).waitFor();
     check(await mp.locator('#since').count() === 1 && await mp.locator('h2', { hasText: 'Open tickets' }).count() === 1, 'the meeting page gathers what to go through');
     await mp.goto(BASE + '#sheet'); await mp.locator('h2', { hasText: 'To fix in the spreadsheet' }).waitFor();

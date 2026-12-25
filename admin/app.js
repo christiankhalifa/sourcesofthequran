@@ -91,8 +91,46 @@ const avatar = (id, cls = '', attrs = 'aria-hidden="true"') => { const p = D.per
 // Times are shown in the person's chosen time zone. Dates without a time are left alone, so a due date never slips a day.
 for (const m of ['toLocaleString', 'toLocaleTimeString']) { const orig = Date.prototype[m]; Date.prototype[m] = function (l, o) { const tz = D?.me?.tz; return orig.call(this, l, tz && (!o || o.timeStyle || o.hour) && !o?.timeZone ? { ...o, timeZone: tz } : o); }; }
 const NKINDS = [['assign', 'A text is assigned to me'], ['checks', 'A text is waiting for my check, or ready to publish'], ['mine', 'News on my translations: comments, changes asked, published'], ['tickets', 'Tickets'], ['mentions', 'Someone mentions me'], ['reminders', 'Reminders about due and stuck texts'], ['team', 'Announcements and the weekly summary']];
-let installEvt = null; addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; });
+// The browser decides when the app can be installed and says so with an event, often a few seconds after the page opens.
+// So the install box is redrawn when that arrives. Where no button is possible, it gives the steps for that device.
+let installEvt = null;
+const installBox = () => {
+  if (matchMedia('(display-mode: standalone)').matches) return '<span class="pill s-approved">Installed</span> You are using the installed app.';
+  if (installEvt) return '<button class="btn p" data-act="install">Install the app</button>';
+  const ua = navigator.userAgent, steps = xs => '<ol class="steps-list">' + xs.map(x => '<li>' + x + '</li>').join('') + '</ol>';
+  if (/iPhone|iPad|iPod/.test(ua)) return steps(['Open this page in <b>Safari</b>.', 'Tap the <b>Share</b> button.', 'Choose <b>Add to Home Screen</b>.']);
+  if (/Android/.test(ua)) return steps(['Open this page in <b>Chrome</b> itself. If you came here from WhatsApp or another app, tap the three dots at the top and choose <b>Open in Chrome</b> first.', 'In Chrome, tap the three dots at the top right.', 'Choose <b>Add to Home screen</b>, then <b>Install</b>.']);
+  return steps(['Use <b>Chrome</b> or <b>Edge</b>.', 'Open the browser menu (three dots, top right).', 'Choose <b>Install IQP Dashboard</b>, or <b>Apps</b> then <b>Install this site as an app</b>.']);
+};
+const redrawInstall = () => { const b = document.getElementById('installbox'); if (b) b.innerHTML = installBox(); };
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; redrawInstall(); });
+addEventListener('appinstalled', () => { installEvt = null; redrawInstall(); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+// ---- a real Word file (.docx), made in the browser: three small XML files in an uncompressed zip ----
+const wx = t => String(t ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
+const wp = (t, o = {}) => `<w:p><w:pPr>${o.rtl ? '<w:bidi/>' : ''}${o.h ? '<w:spacing w:before="240" w:after="120"/>' : ''}</w:pPr>${String(t ?? '').split('\n').map((line, k) => `<w:r><w:rPr>${o.b || o.h ? '<w:b/>' : ''}${o.h ? `<w:sz w:val="${o.h === 1 ? 36 : 28}"/>` : ''}${o.rtl ? '<w:rtl/>' : ''}</w:rPr>${k ? '<w:br/>' : ''}<w:t xml:space="preserve">${wx(line)}</w:t></w:r>`).join('')}</w:p>`;
+const wt = (rows, widths, rtlCol) => `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(b => `<w:${b} w:val="single" w:sz="4" w:space="0" w:color="999999"/>`).join('')}</w:tblBorders></w:tblPr>${rows.map((r, ri) => `<w:tr>${r.map((c, ci) => `<w:tc><w:tcPr><w:tcW w:w="${widths[ci]}" w:type="pct"/></w:tcPr>${wp(c, { b: ri === 0, rtl: ri > 0 && ci === rtlCol })}</w:tc>`).join('')}</w:tr>`).join('')}</w:tbl>`;
+function zipStore(files) {
+  const enc = new TextEncoder(), T = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+  const crc = b => { let c = -1; for (const x of b) c = T[(c ^ x) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0; }, u16 = n => [n & 255, n >> 8 & 255], u32 = n => [n & 255, n >> 8 & 255, n >> 16 & 255, n >>> 24];
+  const parts = [], dir = []; let off = 0;
+  for (const [name, text] of files) {
+    const nm = enc.encode(name), data = enc.encode(text), head = [...u16(20), ...u16(0x800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc(data)), ...u32(data.length), ...u32(data.length), ...u16(nm.length), ...u16(0)];
+    parts.push(new Uint8Array([0x50, 0x4b, 3, 4, ...head]), nm, data);
+    dir.push(new Uint8Array([0x50, 0x4b, 1, 2, ...u16(20), ...head, ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), nm);
+    off += 30 + nm.length + data.length;
+  }
+  const size = dir.reduce((n, p) => n + p.length, 0);
+  return new Blob([...parts, ...dir, new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0, ...u16(files.length), ...u16(files.length), ...u32(size), ...u32(off), 0, 0])], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+}
+const docx = body => zipStore([
+  ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'],
+  ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'],
+  ['word/document.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + '<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1000" w:right="1000" w:bottom="1000" w:left="1000" w:header="700" w:footer="700" w:gutter="0"/></w:sectPr></w:body></w:document>']]);
+// One per line: "Reference | https://...", just the address, or just the reference.
+const MSKINDS = [['scan', 'Scans', 'British Library, Add MS 25875 | https://www.bl.uk/...'], ['transcription', 'Transcription', 'Witztum, Syriac Milieu, 193-194'], ['translation', 'Translations', 'Budge 1927, p. 61 | https://...']];
+const parseLinks = text => String(text || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => { const i = l.lastIndexOf('|'), isUrl = v => /^(https?:\/\/|www\.)/i.test(v), fix = u => /^www\./i.test(u) ? 'https://' + u : u;
+  return i >= 0 ? { label: l.slice(0, i).trim(), url: fix(l.slice(i + 1).trim()) } : isUrl(l) ? { label: '', url: fix(l) } : { label: l, url: '' }; });
 const pname = id => D.person[id]?.name || 'Someone';
 const topicName = t => t.name + (t.subtopic ? ' – ' + t.subtopic : '');
 const langName = l => D.lang[l]?.name || l;
@@ -336,17 +374,28 @@ V.wording = () => {
 };
 
 V.manuscripts = async () => {
-  const ms = (await all('manuscripts')).sort((a, b) => a.name.localeCompare(b.name)), E = can('english'), by = Object.fromEntries(ms.map(m => [m.id, m]));
+  const [msAll, files] = await Promise.all([all('manuscripts'), all('manuscript_files')]);
+  const ms = msAll.sort((a, b) => a.name.localeCompare(b.name)), E = can('english'), by = Object.fromEntries(ms.map(m => [m.id, m]));
   D.manuscripts = ms;
+  const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round((n || 0) / 1024)) + ' KB';
+  const extras = m => MSKINDS.map(([k, label]) => {
+    const ln = (m.links || []).filter(l => (l.kind || 'scan') === k), fl = files.filter(x => x.manuscript_id === m.id && x.kind === k);
+    if (!E && !ln.length && !fl.length) return '';
+    return `<div class="exl"><span class="exk">${label}</span><span>` +
+      ln.map(l => l.url ? `<a class="chip" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" title="${esc(l.url)}">${icon('publish')} ${esc(l.label || new URL(l.url).hostname.replace(/^www\./, ''))}</a>` : `<span class="chip plain">${esc(l.label)}</span>`).join('') +
+      fl.map(x => `<span class="chipgrp"><button class="chip" data-act="msOpen" data-v="${esc(x.path)}" title="Open ${esc(x.name)}">${icon('texts')} ${esc(x.name)} <span class="mute">${kb(x.size)}</span></button>${E ? `<button class="x" data-act="msFileDrop" data-v="${x.id}" data-l="${esc(x.path)}" aria-label="Remove ${esc(x.name)}">×</button>` : ''}</span>`).join('') +
+      (E ? `<label class="chip add">Add file<input type="file" data-msfile="${m.id}" data-kind="${k}" hidden></label>` : '') + '</span></div>';
+  }).join('') || '<span class="mute">None yet</span>';
   return head('Manuscripts', 'Where each source is kept, how old it is believed to be, which copies depend on which, and which version we translate from.') +
     (E ? '<div class="row" style="margin-bottom:14px"><button class="btn p" data-act="editMs">Add manuscript</button><input type="text" id="q" placeholder="Search" aria-label="Search manuscripts"></div>' : '') +
-    (ms.length ? `<div class="card scroll"><table><tr><th>Manuscript</th><th>Where</th><th>Dating</th><th>Copy of</th><th>Text</th><th></th></tr>${ms.map(m => `<tr data-s="${esc([m.name, m.shelf_mark, m.library, m.language, m.notes].join(' ').toLowerCase())}">
+    (ms.length ? `<div class="card scroll"><table><tr><th>Manuscript</th><th>Where</th><th>Dating</th><th>Copy of</th><th>Text</th><th>Scans, transcription and translations</th><th></th></tr>${ms.map(m => `<tr data-s="${esc([m.name, m.shelf_mark, m.library, m.language, m.notes, ...(m.links || []).flatMap(l => [l.label, l.url]), ...files.filter(x => x.manuscript_id === m.id).map(x => x.name)].join(' ').toLowerCase())}">
       <td><b>${esc(m.name)}</b>${m.language ? ` <span class="mute">${esc(m.language)}</span>` : ''}${m.translate_this ? ' <span class="pill s-live">We translate this one</span>' : ''}${m.notes ? `<br><span class="mute">${esc(m.notes)}</span>` : ''}</td>
       <td>${esc(m.shelf_mark) || '<span class="mute">No shelf mark yet</span>'}${m.library ? `<br><span class="mute">${esc(m.library)}</span>` : ''}</td>
       <td><span class="pill ${m.dating === 'needs' ? 's-outdated' : m.dating === 'pre' ? 's-live' : ''}">${DATING[m.dating]}</span>${m.date_label ? `<br><span class="mute">${esc(m.date_label)}</span>` : ''}</td>
       <td>${m.copy_of && by[m.copy_of] ? esc(by[m.copy_of].name) : ''}</td>
       <td>${m.text_id && D.text[m.text_id] ? `<a href="#text/${m.text_id}/${D.myLangs[0] || 'ar'}">${esc(D.text[m.text_id].title)}</a>` : ''}</td>
-      <td>${E ? `<button class="btn" data-act="editMs" data-v="${m.id}">Edit</button>` : ''}</td></tr>`).join('')}</table></div>` : '<div class="card">No manuscripts yet.</div>');
+      <td class="extras">${extras(m)}</td>
+      <td>${E ? `<button class="btn" data-act="editMs" data-v="${m.id}">Edit</button>` : ''}</td></tr>`).join('')}</table>${E ? '<p class="mute">References and links go in under Edit, in the same three kinds as the database spreadsheet. Files can be up to 50 MB each: a PDF, a scan or a photo.</p>' : ''}</div>` : '<div class="card">No manuscripts yet.</div>');
 };
 
 V.sets = async () => {
@@ -848,7 +897,7 @@ V.account = async () => {
     <div class="card"><h2>What you did lately</h2>${me.recent.map(a => `<div class="row between comment"><span>You ${esc(a.body)}</span><span class="mute">${new Date(a.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></div>`).join('') || '<p class="mute">Nothing yet. What you translate, check and publish shows here.</p>'}</div>
     <div class="two"><div class="card"><h2>Notifications</h2><p class="mute">Choose what the bell tells you about. What you switch off is not sent to you at all.</p>${NKINDS.map(([k, l]) => `<label class="check"><input type="checkbox" data-nkind="${k}" ${D.me.muted?.includes(k) ? '' : 'checked'}> ${l}</label>`).join('')}</div>
     <div class="card"><h2>Time zone</h2><p class="mute">Times in the dashboard are shown in this time zone. Right now it is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} for you.</p><label class="field">Time zone<select id="mytz"><option value="">Same as this device (${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)})</option>${Intl.supportedValuesOf('timeZone').map(z => `<option ${z === D.me.tz ? 'selected' : ''}>${z}</option>`).join('')}</select></label>
-      <h2 style="margin-top:22px">Use it like an app</h2><p class="mute">Install the dashboard on this computer or phone: it gets its own icon and opens in its own window.</p>${matchMedia('(display-mode: standalone)').matches ? '<span class="pill s-approved">Installed</span>' : installEvt ? '<button class="btn p" data-act="install">Install the app</button>' : '<p class="mute">In Chrome or Edge, open the browser menu and choose <b>Install IQP Dashboard</b>. On an iPhone, tap <b>Share</b>, then <b>Add to Home Screen</b>.</p>'}</div></div>
+      <h2 style="margin-top:22px">Use it like an app</h2><p class="mute">Install the dashboard on this computer or phone: it gets its own icon and opens in its own window.</p><div id="installbox">${installBox()}</div></div></div>
     <div class="card"><h2>Change your password</h2>${D.me.own_password ? '' : '<p class="note">You are still using the password you were given. Choose your own so only you know it.</p>'}<form id="pwform" class="narrow"><label class="field">Current password<input type="password" name="old" required autocomplete="current-password"></label><label class="field">New password (at least 10 characters)<input type="password" name="pw" required minlength="10" autocomplete="new-password"></label><label class="field">New password again<input type="password" name="pw2" required autocomplete="new-password"></label><p class="mute">You stay signed in here. Anywhere else you are signed in is signed out.</p><p class="err" id="pwerr"></p><button class="btn p">Change password</button></form></div>
     <div class="card"><div class="row between"><h2>Time away</h2><button class="btn" data-act="addAway">Add dates</button></div>${away.map(a => `<div class="row between comment"><span>${esc(a.from_day)} to ${esc(a.to_day)}${a.note ? ' · <span class="mute">' + esc(a.note) + '</span>' : ''}</span><button class="x" data-act="dropAway" data-v="${a.id}">Remove</button></div>`).join('') || '<p class="mute">No time away planned. Add your dates so nothing is assigned to you while you are gone.</p>'}</div>
     <div class="card"><h2>Sign out</h2><p class="mute">Sign out here, or everywhere at once if you left the dashboard open on another computer or phone.</p><div class="row"><button class="btn" data-act="signout">Sign out on this device</button><button class="btn d" data-act="signoutAll">Sign out everywhere</button></div></div>`;
@@ -1117,27 +1166,26 @@ const ACT = {
     form('Notes for ' + esc(langName(d.l)), `<p class="mute">Shown on every text in this language: agreed spellings, tone, how to write names and references.</p><label class="field">Notes<textarea name="body" dir="auto" style="min-height:220px">${esc(D.lang[d.l].notes)}</textarea></label>`, 'Save notes', async f => { await q(sb.rpc('set_language_notes', { l: d.l, body: f.body })); toast('Notes saved'); }); return false;
   },
   // A file Word opens, for people who proofread on paper or offline: one text, or every text of a set.
-  // ponytail: an HTML file named .doc, which Word and Google Docs open; a real .docx needs a library
   async word(d) {
     const ids = d.s ? D.setItems.filter(i => i.set_id === +d.s).map(i => i.text_id).filter(id => D.segCount[id]) : [+d.v];
     if (!ids.length) return toast('Nothing to download yet', true), false;
-    const dir = D.lang[d.l].rtl ? ' dir="rtl"' : '', ln = esc(langName(d.l));
+    const L = D.lang[d.l], rtl = !!L.rtl, ln = langName(d.l);
     const parts = await Promise.all(ids.map(async id => {
       const segs = await q(sb.from('segments').select('id,n,body').eq('text_id', id).order('n')), trs = await q(sb.from('segment_translations').select('segment_id,body').eq('lang', d.l).in('segment_id', segs.map(x => x.id)));
       const tr = Object.fromEntries(trs.map(x => [x.segment_id, x.body]));
-      return `<h2>${esc(D.text[id].title)}</h2><p>${ln}: ${STATUS[jobOf(id, d.l).status]}</p><table border="1" cellpadding="6" style="border-collapse:collapse;width:100%"><tr><th>#</th><th width="40%">English</th><th width="40%">${ln}</th><th>Notes</th></tr>${segs.map(x => `<tr valign="top"><td>${x.n}</td><td>${esc(x.body)}</td><td${dir}>${esc(tr[x.id] || '')}</td><td></td></tr>`).join('')}</table>`;
+      return wp(D.text[id].title, { h: 2 }) + wp(`${ln}: ${STATUS[jobOf(id, d.l).status]}`) + wt([['#', 'English', ln, 'Notes'], ...segs.map(x => [x.n, x.body, tr[x.id] || '', ''])], [300, 2000, 2000, 700], rtl ? 2 : -1);
     }));
-    const name = d.s ? D.sets.find(x => x.id === +d.s).name : D.text[ids[0]].title, a = document.createElement('a');
+    const name = d.s ? D.sets.find(x => x.id === +d.s).name : D.text[ids[0]].title;
     if (d.pack) {
-      const g = (await q(sb.from('sheets').select('cols,rows').ilike('name', 'glossary').limit(1)))[0], L = D.lang[d.l], set = D.sets.find(x => x.id === +d.s), col = n => g ? g.cols.findIndex(c => String(c).trim().toLowerCase() === n) : -1, en = col('english'), tc = col(L.name.toLowerCase());
-      const terms = en < 0 || tc < 0 ? [] : g.rows.filter(r => String(r[en] ?? '').trim() && String(r[tc] ?? '').trim()), list = t => '<ul>' + t.split('\n').filter(x => x.trim()).map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>';
-      parts.unshift(`<h1>${esc(name)}</h1><p><b>Translator pack · ${ln} · ${ids.length} texts${set?.due ? ' · due ' + esc(set.due) : ''}</b></p>
-        <h2>How to work</h2><ol><li>Translate sentence by sentence into the ${ln} column. Keep one sentence per row.</li><li>Keep brackets, numbers and Bible references exactly as in the English.</li><li>Use the agreed words from the glossary below.</li><li>Write questions in the Notes column.</li><li>When you are done, paste each text into the dashboard with "Paste an earlier translation", or send this file back.</li></ol>
-        ${L.notes ? '<h2>Notes for ' + ln + '</h2>' + list(L.notes) : ''}${L.checklist ? '<h2>What the proofreaders will check</h2>' + list(L.checklist) : ''}
-        ${terms.length ? `<h2>Glossary</h2><table border="1" cellpadding="6" style="border-collapse:collapse"><tr><th>English</th><th>${ln}</th></tr>${terms.map(r => `<tr><td>${esc(r[en])}</td><td${dir}>${esc(r[tc])}</td></tr>`).join('')}</table>` : ''}`);
+      const g = (await q(sb.from('sheets').select('cols,rows').ilike('name', 'glossary').limit(1)))[0], set = D.sets.find(x => x.id === +d.s), col = n => g ? g.cols.findIndex(c => String(c).trim().toLowerCase() === n) : -1, en = col('english'), tc = col(L.name.toLowerCase());
+      const terms = en < 0 || tc < 0 ? [] : g.rows.filter(r => String(r[en] ?? '').trim() && String(r[tc] ?? '').trim()), list = t => t.split('\n').filter(x => x.trim()).map(x => wp('•  ' + x.trim())).join('');
+      parts.unshift(wp(name, { h: 1 }) + wp(`Translator pack · ${ln} · ${ids.length} texts${set?.due ? ' · due ' + set.due : ''}`, { b: true }) + wp('How to work', { h: 2 }) +
+        ['Translate sentence by sentence into the ' + ln + ' column. Keep one sentence per row.', 'Keep brackets, numbers and Bible references exactly as in the English.', 'Use the agreed words from the glossary below.', 'Write questions in the Notes column.', 'When you are done, paste each text into the dashboard with "Paste an earlier translation", or send this file back.'].map((x, i) => wp(`${i + 1}.  ${x}`)).join('') +
+        (L.notes ? wp('Notes for ' + ln, { h: 2 }) + list(L.notes) : '') + (L.checklist ? wp('What the proofreaders will check', { h: 2 }) + list(L.checklist) : '') +
+        (terms.length ? wp('Glossary', { h: 2 }) + wt([['English', ln], ...terms.map(r => [r[en], r[tc]])], [2500, 2500], rtl ? 1 : -1) : ''));
     }
-    a.href = URL.createObjectURL(new Blob(['\ufeff<html><head><meta charset="utf-8"><title>' + esc(name) + '</title></head><body style="font-family:Arial">' + parts.join('<br>') + '</body></html>'], { type: 'application/msword' }));
-    a.download = ((d.pack ? 'Translator pack - ' : '') + name + ' (' + langName(d.l) + ')').replace(/[\\/:*?"<>|]+/g, ' ') + '.doc'; a.click(); return false;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(docx(parts.join(wp(''))));
+    a.download = ((d.pack ? 'Translator pack - ' : '') + name + ' (' + ln + ')').replace(/[\\/:*?"<>|]+/g, ' ') + '.docx'; a.click(); return false;
   },
   dropEarlier(d) { sessionStorage.removeItem(earlierKey(d.v, d.l)); },
   // Opens the real website page and puts this translation into the text's card. Nothing is saved or published.
@@ -1191,7 +1239,7 @@ const ACT = {
     await sb.auth.refreshSession(); toast('Two-step sign-in is off'); go(); return false;
   },
   async resetMfa(d) { if (!confirm(`Switch off two-step sign-in for ${D.person[d.v].name}? They can sign in with their password and set it up again.`)) return false; await q(sb.rpc('reset_second_step', { person: d.v })); toast('Reset'); },
-  async install() { installEvt.prompt(); await installEvt.userChoice; installEvt = null; return true; },
+  async install() { if (!installEvt) return redrawInstall(), false; installEvt.prompt(); await installEvt.userChoice; installEvt = null; redrawInstall(); return false; },
   async photoDrop() { await q(sb.rpc('set_my_photo', { img: null })); toast('Photo removed'); },
   myName() { form('Your name', `<label class="field">Name<input type="text" name="name" required maxlength="60" value="${esc(D.me.name)}"></label><label class="field">Initials (up to 3 letters, shown in the tracker)<input type="text" name="initials" maxlength="3" value="${esc(D.me.initials || '')}"></label>`, 'Save', async f => { await q(sb.rpc('set_my_name', { new_name: f.name, new_initials: f.initials })); toast('Saved'); }); return false; },
   async signoutAll() { if (!confirm('Sign out on every device, including this one?')) return false; stopLive(); await sb.auth.signOut({ scope: 'global' }); D = null; login(); return false; },
@@ -1388,6 +1436,8 @@ const ACT = {
       toast('Goal saved');
     }); return false;
   },
+  async msOpen(d) { const { data, error } = await sb.storage.from('manuscripts').createSignedUrl(d.v, 300); if (error) return toast(error.message, true), false; window.open(data.signedUrl, '_blank', 'noopener'); return false; },
+  async msFileDrop(d) { if (!confirm('Remove this file?')) return false; const { error } = await sb.storage.from('manuscripts').remove([d.l]); if (error) return toast(error.message, true), false; await q(sb.from('manuscript_files').delete().eq('id', +d.v)); toast('File removed'); },
   editMs(d) {
     const m = D.manuscripts.find(x => x.id === +d.v) || { dating: 'unknown' }, sel = (n, o, v) => `<select name="${n}">${o.map(([a, b]) => `<option value="${esc(a)}" ${String(a) === String(v ?? '') ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>`;
     const texts = [...D.texts].filter(t => t.kind === 'source').sort((a, b) => a.title.localeCompare(b.title));
@@ -1398,8 +1448,12 @@ const ACT = {
       <label class="field">Copy of ${sel('copy_of', [['', 'Not a copy'], ...D.manuscripts.filter(x => x.id !== m.id).map(x => [x.id, x.name])], m.copy_of)}</label>
       <label class="field">Text in the database ${sel('text_id', [['', 'None yet'], ...texts.map(t => [t.id, t.title])], m.text_id)}</label>
       <label class="ck"><input type="checkbox" name="translate_this" ${m.translate_this ? 'checked' : ''}> We translate from this one</label>
+      <p class="mute" style="margin:14px 0 4px">One on each line: a reference, a web address, or both as <b>Reference | https://...</b></p>
+      ${MSKINDS.map(([k, label, ph]) => `<label class="field">${label}<textarea name="links_${k}" style="min-height:58px" placeholder="${ph}">${esc((m.links || []).filter(l => (l.kind || 'scan') === k).map(l => [l.label, l.url].filter(Boolean).join(' | ')).join('\n'))}</textarea></label>`).join('')}
       <label class="field">Notes<textarea name="notes" style="min-height:80px">${esc(m.notes || '')}</textarea></label>`, 'Save', async f => {
-      const row = { name: f.name, shelf_mark: f.shelf_mark, library: f.library, language: f.language, date_label: f.date_label, dating: f.dating, copy_of: f.copy_of ? +f.copy_of : null, text_id: f.text_id ? +f.text_id : null, translate_this: !!f.translate_this, notes: f.notes, updated_at: new Date().toISOString() };
+      const links = MSKINDS.flatMap(([k]) => parseLinks(f['links_' + k]).map(l => ({ kind: k, ...l }))), bad = links.find(l => l.url && !/^https?:\/\/[^\s<>"']+$/i.test(l.url));
+      if (bad) throw Error('This is not a web address: ' + bad.url + '. It has to start with https://');
+      const row = { name: f.name, shelf_mark: f.shelf_mark, library: f.library, language: f.language, date_label: f.date_label, dating: f.dating, copy_of: f.copy_of ? +f.copy_of : null, text_id: f.text_id ? +f.text_id : null, translate_this: !!f.translate_this, notes: f.notes, links, updated_at: new Date().toISOString() };
       if (m.id) await q(sb.from('manuscripts').update(row).eq('id', m.id)); else await q(sb.from('manuscripts').insert(row));
       toast('Manuscript saved');
     }); return false;
@@ -1512,6 +1566,17 @@ async function smallPhoto(file) {
   return c.toDataURL('image/jpeg', 0.82);
 }
 document.addEventListener('change', async e => {
+  if (e.target.dataset.msfile && e.target.files[0]) {
+    const file = e.target.files[0], id = +e.target.dataset.msfile;
+    if (file.size > 52428800) return toast('That file is over 50 MB', true);
+    // the stored name is plain letters and digits; the real name is kept beside it
+    const path = id + '/' + Date.now() + '-' + file.name.normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g, '_').slice(-80);
+    toast('Uploading ' + file.name + '…');
+    const { error } = await sb.storage.from('manuscripts').upload(path, file, { contentType: file.type || 'application/octet-stream' });
+    if (error) return toast(error.message, true);
+    try { await q(sb.from('manuscript_files').insert({ manuscript_id: id, kind: e.target.dataset.kind, path, name: file.name.slice(0, 200), size: file.size })); } catch (x) { await sb.storage.from('manuscripts').remove([path]); return toast(x.message, true); }
+    toast('File added'); return go();
+  }
   if (e.target.id === 'photo' && e.target.files[0]) { try { await q(sb.rpc('set_my_photo', { img: await smallPhoto(e.target.files[0]) })); toast('Photo saved'); go(); } catch (x) { toast(x.message?.includes('decode') || x.name === 'InvalidStateError' ? 'That file is not a picture' : x.message, true); } return; }
   if (e.target.id === 'mytz') { await q(sb.rpc('set_my_tz', { zone: e.target.value || null })); toast('Time zone saved'); return go(); }
   if (e.target.dataset.nkind) { const off = [...document.querySelectorAll('[data-nkind]')].filter(b => !b.checked).map(b => b.dataset.nkind); await q(sb.rpc('set_my_muted', { kinds: off })); D.me.muted = off; return toast('Saved'); }

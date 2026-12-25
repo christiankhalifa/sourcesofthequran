@@ -317,3 +317,6 @@ img.avatar{object-fit:cover;padding:0;background:#ddd}
 label.check{display:flex;gap:10px;align-items:flex-start;padding:7px 0;line-height:1.4;cursor:pointer}label.check input{margin-top:3px;flex:none}
 .navend{margin-top:10px;padding-top:8px;border-top:1px solid #ffffff1f}
 .me{padding-top:8px}
+.extras{min-width:200px}.extras .chip{margin:0 6px 6px 0;display:inline-flex;align-items:center;gap:6px;text-decoration:none;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.extras .chip svg{width:14px;height:14px;flex:none}
+.chipgrp{display:inline-flex;align-items:center}.chipgrp .x{margin:0 8px 6px -4px}.chip.add{border-style:dashed;cursor:pointer}
+.exl{display:flex;gap:10px;align-items:flex-start;margin-bottom:4px}.exk{flex:none;width:104px;font-size:12.5px;color:var(--mute);padding-top:5px}.chip.plain{cursor:default;white-space:normal;max-width:320px}
