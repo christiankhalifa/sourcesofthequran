@@ -14,7 +14,8 @@
     "check:security": "node tools/check-security.js",
     "check:live": "node tools/check-live.js",
     "check:tools": "node tools/check-tools.js",
-    "check:publish": "node tools/check-publish.js"
+    "check:publish": "node tools/check-publish.js",
+    "check:push": "node tools/check-push.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.57.0"
