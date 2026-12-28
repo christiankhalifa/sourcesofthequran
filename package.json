@@ -1,0 +1,26 @@
+{
+  "name": "intertextual-quran",
+  "private": true,
+  "scripts": {
+    "serve": "node tools/serve.js . 8800",
+    "check": "node tools/check-site.js http://127.0.0.1:8800/final/",
+    "build": "node tools/build.js",
+    "check:build": "node tools/check-build.js",
+    "import": "node tools/import.js",
+    "seed:users": "node tools/seed-users.js",
+    "check:admin": "node tools/check-admin.js",
+    "check:features": "node tools/check-features.js",
+    "check:sync": "node tools/check-sync.js",
+    "check:security": "node tools/check-security.js",
+    "check:live": "node tools/check-live.js",
+    "check:tools": "node tools/check-tools.js",
+    "check:publish": "node tools/check-publish.js"
+  },
+  "devDependencies": {
+    "playwright-core": "1.57.0"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.86.0",
+    "pg": "^8.16.3"
+  }
+}
