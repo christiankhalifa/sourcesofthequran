@@ -1,7 +1,7 @@
 // supabase.js is the 2.86.0 browser build from npm, kept here so no outside site can change the code this page runs.
 if (self !== top) { document.body.textContent = 'Open the dashboard in its own tab.'; throw Error('framed'); }
 const { createClient } = window.supabase;
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY, PUSH_KEY } from './config.js';
 
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -105,7 +105,27 @@ const installBox = () => {
 const redrawInstall = () => { const b = document.getElementById('installbox'); if (b) b.innerHTML = installBox(); };
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; redrawInstall(); });
 addEventListener('appinstalled', () => { installEvt = null; redrawInstall(); });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => { });
+  // a tapped notification asks the open dashboard to show what it is about
+  navigator.serviceWorker.addEventListener('message', e => { if (e.data?.link && D?.uid) location.hash = noteHash(e.data.link); });
+}
+// ---- notifications on this device (Web Push): Android, Windows, Mac, and iPhone once the dashboard is on the Home Screen ----
+const pushCan = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushSub = async () => pushCan ? (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription() : null;
+const dropPush = async () => { const sub = await pushSub(); if (!sub) return; await sb.rpc('push_unsubscribe', { sub_endpoint: sub.endpoint }); await sub.unsubscribe(); };
+const noteHash = link => { const [k, id] = String(link).split('/'); if (k === 'job') { const j = D.jobs.find(x => x.id === +id); return j ? `text/${j.text_id}/${j.lang}` : 'notes'; } return k === 'ticket' ? 'ticket/' + id : link; };
+async function paintPush() {
+  const b = document.getElementById('pushbox'); if (!b) return;
+  if (!pushCan) return b.innerHTML = `<p class="mute">${/iPhone|iPad|iPod/.test(navigator.userAgent) ? 'On an iPhone or iPad, first add the dashboard to your Home Screen (the steps are under "Use it like an app"). Open it from there and the switch appears here.' : 'This browser cannot show notifications. Chrome, Edge and Firefox can.'}</p>`;
+  if (Notification.permission === 'denied') return b.innerHTML = '<p class="mute">Notifications are blocked for this site. Allow them in the browser\'s site settings (the icon left of the address), then reload.</p>';
+  b.innerHTML = await pushSub()
+    ? '<p><b>On for this device.</b> New notifications show up here even when the dashboard is closed.</p><div class="row"><button class="btn" data-act="pushTest">Send a test</button><button class="btn" data-act="pushOff">Turn off</button></div>'
+    : '<p class="mute">Get your notifications on this phone or computer, even when the dashboard is closed. No email needed.</p><button class="btn p" data-act="pushOn">Turn on notifications</button>';
+}
+if (!navigator.onLine) document.body.classList.add('offline');
+addEventListener('offline', () => document.body.classList.add('offline'));
+addEventListener('online', () => { document.body.classList.remove('offline'); if (D?.uid) soon(); });
 // ---- a real Word file (.docx), made in the browser: three small XML files in an uncompressed zip ----
 const wx = t => String(t ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
 const wp = (t, o = {}) => `<w:p><w:pPr>${o.rtl ? '<w:bidi/>' : ''}${o.h ? '<w:spacing w:before="240" w:after="120"/>' : ''}</w:pPr>${String(t ?? '').split('\n').map((line, k) => `<w:r><w:rPr>${o.b || o.h ? '<w:b/>' : ''}${o.h ? `<w:sz w:val="${o.h === 1 ? 36 : 28}"/>` : ''}${o.rtl ? '<w:rtl/>' : ''}</w:rPr>${k ? '<w:br/>' : ''}<w:t xml:space="preserve">${wx(line)}</w:t></w:r>`).join('')}</w:p>`;
@@ -206,14 +226,16 @@ function shell(html) {
     return g ? `<details class="navgrp" data-g="${g}" ${isMini || !shut[g] || mine.includes(page) ? 'open' : ''}><summary>${g}${sum ? `<span class="count">${sum}</span>` : ''}</summary>${mine.map(link).join('')}</details>` : mine.map(link).join(''); }).join('');
   const roleNames = D.myRoles.map(r => D.roles.find(x => x.key === r)?.name || r).join(', ') || 'No role yet';
   const langs = !D.myLangs.length ? '' : D.myLangs.length === D.langs.length ? 'all languages' : D.myLangs.map(langName).join(', ');
-  const mini = localStorage.getItem('iqp-mini') === '1';
+  const mini = localStorage.getItem('iqp-mini') === '1', tab2 = can('translate') ? 'translate' : can('proofread') ? 'proofread' : 'overview';
   const menuAt = $('nav[aria-label=Main]')?.scrollTop || 0;
   $('#root').innerHTML = `<button class="skip">Skip to the page</button><div class="app ${mini ? 'mini' : ''}"><aside><div class="brand"><img src="../final/iqp-logo.png" alt=""><span class="lbl">Intertextual<br>Qur'an Project</span></div>
     <button class="collapse" data-act="mini" aria-label="${mini ? 'Expand' : 'Collapse'} the menu" title="${mini ? 'Expand' : 'Collapse'} the menu" aria-expanded="${!mini}">${icon('chev')}</button>
     <nav aria-label="Main">${nav}<div class="navend"><a href="#help" class="navl ${page === 'help' ? 'on' : ''}" title="Help">${icon('help')}<span class="lbl">Help</span></a><button class="navl" data-act="signout" title="Sign out">${icon('out')}<span class="lbl">Sign out</span></button></div></nav>
     <div class="me"><a class="mecard ${page === 'account' ? 'on' : ''}" href="#account" title="Your account">${avatar(D.uid)}<span class="lbl"><b>${esc(D.me.name)}</b><span class="mute">${esc(roleNames)}${langs ? ' · ' + esc(langs) : ''}</span></span></a></div></aside>
     <div class="scrim" data-act="drawer" aria-hidden="true"></div>
-    <div><header><button class="menu-btn" data-act="drawer" aria-label="Open the menu" aria-expanded="false">${icon('menu')}</button><input type="search" id="hq" class="hq" placeholder="Search texts, translations, connections, tickets" aria-label="Search everything" value="${page === 'search' ? esc(ui.sq || '') : ''}"><span id="online" class="online"></span><a class="bell ${page === 'notes' ? 'on' : ''}" href="#notes" title="Notifications" aria-label="Notifications${n.notes ? ', ' + n.notes + ' unread' : ''}">${icon('notes')}${n.notes ? `<span class="count">${n.notes}</span>` : ''}</a></header><main id="main" data-page="${esc(location.hash.slice(1))}">${nudge()}${html}</main></div></div>`;
+    <div><header><button class="menu-btn" data-act="drawer" aria-label="Open the menu" aria-expanded="false">${icon('menu')}</button><input type="search" id="hq" class="hq" placeholder="Search texts, translations, connections, tickets" aria-label="Search everything" value="${page === 'search' ? esc(ui.sq || '') : ''}"><span id="online" class="online"></span><a class="bell ${page === 'notes' ? 'on' : ''}" href="#notes" title="Notifications" aria-label="Notifications${n.notes ? ', ' + n.notes + ' unread' : ''}">${icon('notes')}${n.notes ? `<span class="count">${n.notes}</span>` : ''}</a></header><main id="main" data-page="${esc(location.hash.slice(1))}">${nudge()}${html}</main>
+    <div class="tabs" role="navigation" aria-label="Quick">${[['mine', 'My work'], [tab2, PAGES[tab2][0]], ['notes', 'Notifications']].filter(([k]) => PAGES[k][1]()).map(([k, l]) => `<a href="#${k}" class="${page === k ? 'on' : ''}">${icon(k)}<span>${l}</span>${k === 'notes' && n.notes ? `<b class="count">${n.notes}</b>` : ''}</a>`).join('')}<button data-act="drawer">${icon('menu')}<span>Menu</span></button></div></div></div>`;
+  navigator.setAppBadge?.(n.notes).catch(() => { });
   // On phones, short tables turn into one card per row; each cell gets its column name as a label.
   for (const t of document.querySelectorAll("main .card > table")) {
     const heads = [...(t.rows[0]?.cells || [])];
@@ -234,7 +256,7 @@ function shell(html) {
   const menu = $('nav[aria-label=Main]'), cur = menu.querySelector('.navl.on'); menu.scrollTop = menuAt;
   if (cur) { const a = cur.getBoundingClientRect(), b = menu.getBoundingClientRect(); if (a.top < b.top || a.bottom > b.bottom) cur.scrollIntoView({ block: 'nearest' }); }
   $('.skip').onclick = () => { main.tabIndex = -1; main.focus(); };
-  paintOnline();
+  paintOnline(); paintPush();
 }
 
 function nudge() {
@@ -242,6 +264,9 @@ function nudge() {
   let seen = '1'; try { seen = localStorage.getItem('iqp-welcomed-' + D.uid); } catch { }
   if (!D.me.own_password) return '<div class="note"><b>You are still using the password you were given.</b> Choose your own so only you know it. <a class="btn p" href="#account">Change password</a></div>';
   if (!seen && D.myRoles.length && !location.hash.startsWith('#help')) return '<div class="note"><b>New here?</b> The Help page shows how the dashboard works in a few minutes. <a class="btn p" href="#help">Open Help</a></div>';
+  const hush = k => { try { return localStorage.getItem('iqp-hush-' + k); } catch { return '1'; } };
+  if (installEvt && !hush('install')) return '<div class="note"><b>Use the dashboard as an app.</b> It gets its own icon and opens in its own window. <button class="btn p" data-act="install">Install</button> <button class="btn" data-act="hush" data-v="install">Not now</button></div>';
+  if (pushCan && Notification.permission === 'default' && D.myRoles.length && !hush('push')) return '<div class="note"><b>Get notifications on this device.</b> You hear about new work even when the dashboard is closed. <button class="btn p" data-act="pushOn">Turn on</button> <button class="btn" data-act="hush" data-v="push">Not now</button></div>';
   return '';
 }
 
@@ -895,7 +920,8 @@ V.account = async () => {
     <div class="card"><h2>Two-step sign-in</h2><p>${on ? '<span class="pill s-approved">On</span> You sign in with your password and a code from your phone.' : '<span class="pill s-outdated">Off</span> Turn it on so a stolen password is not enough to get in.'}${can('accounts') ? ' <b>Admins need it on.</b>' : ''}</p><button class="btn ${on ? '' : 'p'}" data-act="${on ? 'mfaOff' : 'mfaOn'}">${on ? 'Turn it off' : 'Turn it on'}</button></div></div>
     <div class="stats">${tile(me.sentences.toLocaleString(), 'sentences you translated')}${tile(me.this_month.toLocaleString(), 'of them this month')}${tile(me.translated, 'texts you sent on')}${tile(me.checked, 'texts you checked')}${tile(new Date(me.since).toLocaleDateString([], { month: 'short', year: 'numeric' }), 'on the team since')}</div>
     <div class="card"><h2>What you did lately</h2>${me.recent.map(a => `<div class="row between comment"><span>You ${esc(a.body)}</span><span class="mute">${new Date(a.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span></div>`).join('') || '<p class="mute">Nothing yet. What you translate, check and publish shows here.</p>'}</div>
-    <div class="two"><div class="card"><h2>Notifications</h2><p class="mute">Choose what the bell tells you about. What you switch off is not sent to you at all.</p>${NKINDS.map(([k, l]) => `<label class="check"><input type="checkbox" data-nkind="${k}" ${D.me.muted?.includes(k) ? '' : 'checked'}> ${l}</label>`).join('')}</div>
+    <div class="two"><div class="card"><h2>Notifications</h2><p class="mute">Choose what the bell tells you about. What you switch off is not sent to you at all.</p>${NKINDS.map(([k, l]) => `<label class="check"><input type="checkbox" data-nkind="${k}" ${D.me.muted?.includes(k) ? '' : 'checked'}> ${l}</label>`).join('')}
+      <h2 style="margin-top:22px">On this device</h2><div id="pushbox"></div></div>
     <div class="card"><h2>Time zone</h2><p class="mute">Times in the dashboard are shown in this time zone. Right now it is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} for you.</p><label class="field">Time zone<select id="mytz"><option value="">Same as this device (${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)})</option>${Intl.supportedValuesOf('timeZone').map(z => `<option ${z === D.me.tz ? 'selected' : ''}>${z}</option>`).join('')}</select></label>
       <h2 style="margin-top:22px">Use it like an app</h2><p class="mute">Install the dashboard on this computer or phone: it gets its own icon and opens in its own window.</p><div id="installbox">${installBox()}</div></div></div>
     <div class="card"><h2>Change your password</h2>${D.me.own_password ? '' : '<p class="note">You are still using the password you were given. Choose your own so only you know it.</p>'}<form id="pwform" class="narrow"><label class="field">Current password<input type="password" name="old" required autocomplete="current-password"></label><label class="field">New password (at least 10 characters)<input type="password" name="pw" required minlength="10" autocomplete="new-password"></label><label class="field">New password again<input type="password" name="pw2" required autocomplete="new-password"></label><p class="mute">You stay signed in here. Anywhere else you are signed in is signed out.</p><p class="err" id="pwerr"></p><button class="btn p">Change password</button></form></div>
@@ -948,7 +974,7 @@ V.help = () => {
   const card = (t, body, extra = '') => `<div class="card"><div class="row between"><h2>${t}</h2>${extra}</div>${body}</div>`;
   return head('Help', 'How the dashboard works. Use the buttons below to jump to the part you need.') +
     card('Start here', step(['Click your name at the bottom of the menu and <b>choose your own password</b>.', 'On the same page, turn on <b>two-step sign-in</b>. It takes a minute and keeps your account safe.', 'Put yourself on the team map with <b>Put me on the map</b>.', 'Open <b>My work</b>: everything waiting for you is there.', 'The bell at the top right shows what is new for you.'])) +
-    card('Finding your way', `<table class="kv"><tr><th>The menu</th><td>Pages are in groups: Work, Texts, Explore, Team and Reports. Click a group name to fold it away. You only see the pages your role needs.</td></tr><tr><th>Search</th><td>The box at the top of every page looks in the English texts, the translations, comments and tickets. Press <kbd>/</kbd> to jump to it.</td></tr><tr><th>Notifications</th><td>The bell at the top right. It only shows what concerns your roles and languages.</td></tr><tr><th>Your account</th><td>Click your name at the bottom of the menu: password, two-step sign-in, your place on the map and your time away.</td></tr><tr><th>Long pages</th><td>A row of buttons under the title jumps to each part of the page.</td></tr></table>`) +
+    card('Finding your way', `<table class="kv"><tr><th>The menu</th><td>Pages are in groups: Work, Texts, Explore, Team and Reports. Click a group name to fold it away. You only see the pages your role needs.</td></tr><tr><th>On your phone</th><td>Open <b>Your account</b> (your name at the bottom of the menu). <b>Use it like an app</b> puts the dashboard on your home screen, and <b>On this device</b> sends your notifications to the phone, even when the dashboard is closed.</td></tr><tr><th>Search</th><td>The box at the top of every page looks in the English texts, the translations, comments and tickets. Press <kbd>/</kbd> to jump to it.</td></tr><tr><th>Notifications</th><td>The bell at the top right. It only shows what concerns your roles and languages.</td></tr><tr><th>Your account</th><td>Click your name at the bottom of the menu: password, two-step sign-in, your place on the map and your time away.</td></tr><tr><th>Long pages</th><td>A row of buttons under the title jumps to each part of the page.</td></tr></table>`) +
     (can('translate') || all ? card('Translating', step(['Open <b>Translate</b>. Texts assigned to you, and texts whose English changed, come first.', 'Translate section by section. Each section saves by itself when you leave it, and your typing is kept even if the connection drops.', 'Read the yellow notes under a section: agreed glossary words, missing numbers, a Bible quote, or the same sentence translated differently elsewhere.', 'A sentence that was already translated in another text is filled in for you. Check it and keep it or change it.', 'Already have a translation in Word? Use <b>Paste an earlier translation</b> and it goes into the right sections.', 'When every section is done, press <b>Send to proofreading</b>. It tells you if a section is still empty.']) + `<p class="mute">Useful buttons on a text: <b>Compare with</b> shows another finished language beside the English. <b>Reading view</b> shows the whole text as running prose. <b>Earlier versions</b> shows what changed and lets you put an older version back.</p>`, vid('translate', 'how to translate')) : '') +
     (can('proofread') || all ? card('Proofreading', step(['Open <b>Proofread</b>. Every text gets two proofreads and two website checks, each by a different person. You never check your own translation.', 'Use <b>Comment on this section</b> to point at one sentence. You can change the wording there as a suggestion: the translator sees what changed and accepts it with one click.', 'Write <b>@Name</b> in a comment to notify someone.', 'Press <b>Approve</b> if it is good. If the language has a checklist, you tick each line first.', 'Press <b>Ask for changes</b> to send it back. Your open comments go with it.']), vid('proofread', 'how to proofread')) : '') +
     (can('assign') || all ? card('Leading a language', step(['<b>Sets of texts</b>: texts go out in sets. <b>Assign the whole set</b> gives every text in it to one person with one due date.', '<b>Translator pack</b> on a set downloads a Word file with instructions, the glossary and the texts, ready to send to a new translator.', 'On any text, open <b>Notes for your language</b> to write a style guide and the checklist proofreaders confirm before approving.', 'Someone who is away shows as "away" when you assign. People add their dates on their account page.', '<b>Share to read</b> on a text makes a link for someone outside the team, such as a pastor, to read it for 30 days.'])) : '') +
@@ -1239,11 +1265,21 @@ const ACT = {
     await sb.auth.refreshSession(); toast('Two-step sign-in is off'); go(); return false;
   },
   async resetMfa(d) { if (!confirm(`Switch off two-step sign-in for ${D.person[d.v].name}? They can sign in with their password and set it up again.`)) return false; await q(sb.rpc('reset_second_step', { person: d.v })); toast('Reset'); },
-  async install() { if (!installEvt) return redrawInstall(), false; installEvt.prompt(); await installEvt.userChoice; installEvt = null; redrawInstall(); return false; },
+  async install() { if (!installEvt) return redrawInstall(), false; installEvt.prompt(); await installEvt.userChoice; installEvt = null; },
+  hush(d) { try { localStorage.setItem('iqp-hush-' + d.v, '1'); } catch { } },
+  async pushOn() {
+    if (await Notification.requestPermission() !== 'granted') { toast('Notifications were not allowed. You can allow them in the browser\'s site settings.', true); return; }
+    const key = Uint8Array.from(atob(PUSH_KEY.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    const sub = (await (await navigator.serviceWorker.ready).pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })).toJSON();
+    await q(sb.rpc('push_subscribe', { sub_endpoint: sub.endpoint, sub_p256dh: sub.keys.p256dh, sub_auth: sub.keys.auth }));
+    toast('Notifications are on for this device');
+  },
+  async pushOff() { await dropPush(); toast('Notifications are off for this device'); },
+  async pushTest() { await q(sb.rpc('push_test')); toast('Sent. It should appear in a few seconds.'); return false; },
   async photoDrop() { await q(sb.rpc('set_my_photo', { img: null })); toast('Photo removed'); },
   myName() { form('Your name', `<label class="field">Name<input type="text" name="name" required maxlength="60" value="${esc(D.me.name)}"></label><label class="field">Initials (up to 3 letters, shown in the tracker)<input type="text" name="initials" maxlength="3" value="${esc(D.me.initials || '')}"></label>`, 'Save', async f => { await q(sb.rpc('set_my_name', { new_name: f.name, new_initials: f.initials })); toast('Saved'); }); return false; },
-  async signoutAll() { if (!confirm('Sign out on every device, including this one?')) return false; stopLive(); await sb.auth.signOut({ scope: 'global' }); D = null; login(); return false; },
-  async signout() { stopLive(); await sb.auth.signOut({ scope: 'local' }); D = null; login(); return false; },
+  async signoutAll() { if (!confirm('Sign out on every device, including this one?')) return false; stopLive(); await dropPush().catch(() => { }); navigator.clearAppBadge?.().catch(() => { }); await sb.auth.signOut({ scope: 'global' }); D = null; login(); return false; },
+  async signout() { stopLive(); await dropPush().catch(() => { }); navigator.clearAppBadge?.().catch(() => { }); await sb.auth.signOut({ scope: 'local' }); D = null; login(); return false; },
   openFp(d) {
     const xs = fpTexts(+d.v).filter(x => D.segCount[x.text_id]);
     if (xs.length === 1) location.hash = `text/${xs[0].text_id}/${d.l}`;
@@ -1544,7 +1580,7 @@ const ACT = {
   peek(d, el) { const i = el.previousElementSibling, show = i.type === 'password'; i.type = show ? 'text' : 'password'; el.setAttribute('aria-pressed', show); el.setAttribute('aria-label', (show ? 'Hide' : 'Show') + ' password'); return false; },
   addLang() { form('Add language', F('name', 'Language', '', 'e.g. Somali') + F('code', 'Short code', '', 'e.g. so') + '<label class="ck"><input type="checkbox" name="rtl"> Written right to left</label>', 'Add language', async f => { await q(sb.from('languages').insert({ code: f.code.trim().toLowerCase(), name: f.name, rtl: !!f.rtl })); toast(f.name + ' added'); }); return false; },
   addRole() { form('Create role', F('name', 'Role name', '', 'e.g. Head of Ancient Languages') + '<p class="mute">It starts with no permissions. Tick what it can do in the table.</p>', 'Create role', async f => { await q(sb.from('roles').insert({ key: f.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), name: f.name })); toast(f.name + ' created'); }); return false; },
-  async note(d) { const n = D.notes.find(x => x.id === +d.v); await q(sb.from('notifications').update({ read: true }).eq('id', n.id)); const [k, id] = n.link.split('/'); if (k === 'job') { const j = D.jobs.find(x => x.id === +id); location.hash = j ? `text/${j.text_id}/${j.lang}` : 'notes'; } else if (k === 'ticket') location.hash = 'ticket/' + id; else location.hash = n.link; return false; },
+  async note(d) { const n = D.notes.find(x => x.id === +d.v); await q(sb.from('notifications').update({ read: true }).eq('id', n.id)); location.hash = noteHash(n.link); return false; },
   async readAll() { await q(sb.from('notifications').update({ read: true }).eq('user_id', D.uid).eq('read', false)); },
 };
 const sort = {};

@@ -402,3 +402,7 @@ project_id = "uremteocuvzyurwfcbsw"
 [remotes.online.auth]
 site_url = "https://intertextualquran.com/admin/"
 additional_redirect_urls = ["https://intertextualquran.com/admin/"]
+
+[functions.push]
+# Called by the database with its own shared secret, not with a signed-in person.
+verify_jwt = false

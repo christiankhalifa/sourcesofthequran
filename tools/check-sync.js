@@ -21,7 +21,7 @@ const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok
       and (select count(*) from segments s where s.text_id = t.id) >= 3 and (select count(*) from focus_point_texts l where l.text_id = t.id) = 1 order by id limit 1`);
     const [U] = await q(`select t.id, t.title from texts t where kind = 'source' and t.id <> $1 and (select count(*) from focus_point_texts l where l.text_id = t.id) = 1 order by id desc limit 1`, [T.id]);
     const segs = await q('select id, n, body from segments where text_id = $1 order by n', [T.id]);
-    const slugsBefore = (await q('select slug from focus_points order by id')).map(r => r.slug).join();
+    const slugsBefore = new Map((await q('select id, slug from focus_points')).map(r => [r.id, r.slug]));
 
     // Bella has translated it into Arabic and it is with the proofreaders; someone also linked it by hand to a second focus point
     const [bella] = await q(`select id from profiles where name = 'Bella'`);
@@ -71,7 +71,9 @@ const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok
     check((await q('select 1 from focus_point_texts where focus_point_id = $1 and text_id = $2', [other.id, T.id])).length === 1, 'the link made by hand is kept');
     check((await q('select 1 from texts where id = $1', [U.id])).length === 1 && report.includes('kept with their translations: ' + U.title), 'a text removed from the sheet is kept and listed');
     check((await q(`select 1 from texts where title = 'Sync check new text 1:1'`)).length === 1, 'a text added to the sheet is added');
-    check((await q('select slug from focus_points order by id')).map(r => r.slug).join() === slugsBefore, 'website addresses of focus points are unchanged');
+    // a focus point whose only row was removed from the sheet goes with it; every one that stays keeps its address
+    const slugsNow = await q('select id, slug from focus_points');
+    check(slugsNow.length >= slugsBefore.size - 1 && slugsNow.every(r => slugsBefore.get(r.id) === r.slug), 'website addresses of focus points are unchanged');
 
     const again = imp('--db=' + CHANGED);
     check(/sections: \d+ unchanged, 0 edited, 0 new, 0 removed/.test(again) && +(await q('select count(*) n from notifications'))[0].n - notesBefore === notes, 'importing the same sheet twice changes nothing');
