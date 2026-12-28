@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<!-- connect-src: when config.js gets the hosted project, put that exact address here too, as https:// and wss://. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src http://127.0.0.1:54321 ws://127.0.0.1:54321; object-src 'none'; base-uri 'none'; form-action 'self'">
+<!-- connect-src lists the local and the hosted database from config.js, as http(s):// and ws(s)://. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src http://127.0.0.1:54321 ws://127.0.0.1:54321 https://uremteocuvzyurwfcbsw.supabase.co wss://uremteocuvzyurwfcbsw.supabase.co; object-src 'none'; base-uri 'none'; form-action 'self'">
 <title>IQP Dashboard</title>
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#1b2a4e">
