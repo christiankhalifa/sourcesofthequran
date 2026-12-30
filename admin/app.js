@@ -3,7 +3,14 @@ if (self !== top) { document.body.textContent = 'Open the dashboard in its own t
 const { createClient } = window.supabase;
 import { SUPABASE_URL, SUPABASE_KEY, PUSH_KEY } from './config.js';
 
-const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+// Moving between pages reuses data loaded in the last half minute. Anything written, here or by someone else, ends that.
+let loadedAt = 0;
+const READS = /\/auth\/v1\/|\/rpc\/(my_written_jobs|clashes|repeats|month_report|my_summary|person_stats|progress_series|second_step_people|suggestions|text_sizes|week_so_far|set_device_tz|report_error)\b/;
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { global: { fetch: async (u, o) => {
+  const write = !/^(GET|HEAD)$/.test(o?.method || 'GET') && !READS.test(String(u?.url || u));
+  if (write) loadedAt = 0;
+  try { return await fetch(u, o); } finally { if (write) loadedAt = 0; }
+} } });
 
 // ---------- constants ----------
 const STATUS = { todo: 'Not started', translating: 'In translation', outdated: 'Needs update', pr1: 'Proofread 1', pr2: 'Proofread 2', web1: 'Website check 1', web2: 'Website check 2', approved: 'Ready to publish', live: 'Live' };
@@ -199,8 +206,8 @@ const PAGES = {
   bibles: ['Bible versions', () => D.myRoles.length > 0],
   sheets: ['Spreadsheets', () => can('sheets')],
   team: ['Team and meetings', () => D.myRoles.length > 0],
-  map: ['Our team', () => D.myRoles.length > 0],
-  brief: ['Meeting page', () => can('overview')],
+  map: ['Team map', () => D.myRoles.length > 0],
+  brief: ['Meeting summary', () => can('overview')],
   reports: ['Reports', () => can('overview')],
   log: ['Activity log', () => can('log')],
   people: ['People and roles', () => can('people') || can('roles')],
@@ -220,7 +227,7 @@ function shell(html) {
   };
   const page = location.hash.slice(1).split('/')[0] || '';
   const link = k => `<a href="#${k}" class="navl ${page === k ? 'on' : ''}" ${page === k ? 'aria-current="page"' : ''} title="${PAGES[k][0]}">${icon(k)}<span class="lbl">${PAGES[k][0]}</span>${n[k] ? `<span class="count">${n[k]}</span>` : ''}</a>`;
-  const named = new Set(GROUPS.flatMap(g => g[1])), shut = ui.shut || {}, isMini = localStorage.getItem('iqp-mini') === '1';
+  const named = new Set(GROUPS.flatMap(g => g[1])), shut = ui.shut || SHUT, isMini = localStorage.getItem('iqp-mini') === '1';
   const nav = GROUPS.map(([g, ks], gi) => { const mine = [...ks, ...(gi === GROUPS.length - 1 ? Object.keys(PAGES).filter(k => !named.has(k) && !['search', 'account', 'notes', 'help'].includes(k)) : [])].filter(k => PAGES[k]?.[1]()); if (!mine.length) return '';
     const sum = mine.reduce((a, k) => a + (n[k] || 0), 0);
     return g ? `<details class="navgrp" data-g="${g}" ${isMini || !shut[g] || mine.includes(page) ? 'open' : ''}><summary>${g}${sum ? `<span class="count">${sum}</span>` : ''}</summary>${mine.map(link).join('')}</details>` : mine.map(link).join(''); }).join('');
@@ -239,7 +246,7 @@ function shell(html) {
   // On phones, short tables turn into one card per row; each cell gets its column name as a label.
   for (const t of document.querySelectorAll("main .card > table")) {
     const heads = [...(t.rows[0]?.cells || [])];
-    if (!heads.length || heads.some(c => c.tagName !== "TH") || heads.length > 5) continue;
+    if (!heads.length || heads.some(c => c.tagName !== "TH") || (heads.length > 5 && !t.dataset.stack)) continue;
     t.classList.add("stack");
     for (const r of [...t.rows].slice(1)) [...r.cells].forEach((c, i) => c.dataset.label = heads[i]?.textContent.trim() || "");
   }
@@ -356,15 +363,15 @@ function trackerStatus(fp, l) {
 
 V.tracker = () => {
   const see = visibleLangs(), m = see.includes(ui.tm) || ui.tm === 'full' ? ui.tm : 'sum', ls = m === 'full' || m === 'sum' ? see : [m];
-  const short = { none: '', excel: 'Translated', todo: '', translating: 'In translation', outdated: 'Update', pr1: 'Translated', pr2: 'PR 1 done', web1: 'In database', web2: 'Check 1 done', approved: 'Ready', live: 'Live' };
+  const short = { none: '', excel: 'Old Excel', todo: '', translating: 'In translation', outdated: 'Update', pr1: 'Translated', pr2: 'PR 1 done', web1: 'In database', web2: 'Check 1 done', approved: 'Ready', live: 'Live' };
   let last = '';
   const cell = (fp, l) => {
     const at = `data-act="openFp" data-v="${fp.id}" data-l="${l}"`;
-    if (m === 'sum') { const s = trackerStatus(fp, l); return `<td class="g g-${s === 'excel' ? 'done' : s}" ${at} title="${esc(langName(l))}: ${s === 'excel' ? 'translated (from the Excel tracker)' : STATUS[s] || 'no English text yet'}">${short[s]}</td>`; }
+    if (m === 'sum') { const s = trackerStatus(fp, l); return `<td class="g g-${s}" ${at} title="${esc(langName(l))}: ${s === 'excel' ? 'done according to the old Excel tracker, the translation is not in the dashboard yet' : STATUS[s] || 'no English text yet'}">${short[s]}</td>`; }
     return trackerSteps(fp, l).map((x, i) => `<td class="g ${x ? 'g-done' : ''} ${i === 5 ? 'end' : ''}" ${at}>${esc(x)}</td>`).join('');
   };
   const w = m === 'sum' ? ls.length : ls.length * 6;
-  return head('Translation tracker', 'The same layout as the Excel tracker. Steps done here fill in by themselves; initials from the Excel file are kept. Click a cell to open that focus point.') +
+  return head('Translation tracker', 'The same layout as the Excel tracker. Steps done here fill in by themselves; initials from the Excel file are kept. "Old Excel" means it was done before the dashboard and still has to be pasted in. Click a cell to open that focus point.') +
     `<div class="row" style="margin-bottom:14px"><label>View <select id="tm"><option value="sum" ${m === 'sum' ? 'selected' : ''}>Summary, one column per language</option><option value="full" ${m === 'full' ? 'selected' : ''}>Full tracker, all six steps</option>${see.map(l => `<option value="${l}" ${m === l ? 'selected' : ''}>${esc(langName(l))} only</option>`).join('')}</select></label>
     <input type="text" id="q" placeholder="Search" aria-label="Search focus points"><button class="btn" data-act="csvTracker">Export to Excel</button></div>
     <div class="grid"><table><thead><tr><th>Focus point</th>${ls.map(l => `<th ${m === 'sum' ? '' : 'colspan="6" class="end"'}>${esc(langName(l))}</th>`).join('')}</tr>${m === 'sum' ? '' : `<tr class="h2"><th></th>${ls.map(() => STAGES.map((x, i) => `<th class="${i === 5 ? 'end' : ''}">${x}</th>`).join('')).join('')}</tr>`}</thead><tbody>
@@ -432,9 +439,9 @@ V.sets = async () => {
   return head('Sets of texts', 'Texts go out to the translators in sets. Each set says what it is waiting for, so everyone can see why the next one has not gone out yet.') +
     `<div class="row" style="margin-bottom:14px">${E ? '<button class="btn p" data-act="editSet">New set</button>' : ''}${langSelect('lang', lang)}</div>` +
     (show.map(s => { const ts = items.filter(i => i.set_id === s.id).map(i => D.text[i.text_id]).filter(Boolean), done = ts.filter(t => ['approved', 'live'].includes(jobOf(t.id, lang).status)).length;
-      return `<div class="card"><div class="row between"><h2>${esc(s.name)} <span class="pill ${s.status === 'waiting' ? 's-outdated' : s.status === 'sent' ? 's-translating' : s.status === 'done' ? 's-live' : ''}">${SETSTAT[s.status]}</span></h2>${E ? `<div class="row"><button class="btn" data-act="setAdd" data-v="${s.id}">Add text</button><button class="btn" data-act="word" data-s="${s.id}" data-l="${lang}" data-pack="1">Translator pack</button><button class="btn" data-act="assignSet" data-v="${s.id}" data-l="${lang}">Assign the whole set</button><button class="btn" data-act="editSet" data-v="${s.id}">Edit</button></div>` : ''}</div>
+      return `<div class="card"><div class="row between"><h2>${esc(s.name)} <span class="pill ${s.status === 'waiting' ? 's-outdated' : s.status === 'sent' ? 's-translating' : s.status === 'done' ? 's-live' : ''}">${SETSTAT[s.status]}</span></h2>${E ? `<div class="row"><button class="btn" data-act="setAdd" data-v="${s.id}">Add text</button><button class="btn" data-act="word" data-s="${s.id}" data-l="${lang}" data-pack="1">Translator pack</button><button class="btn" data-act="assignSet" data-v="${s.id}" data-l="${lang}">Assign the whole set</button><button class="btn" data-act="editSet" data-v="${s.id}">Edit</button><button class="btn d" data-act="dropSet" data-v="${s.id}">Delete</button></div>` : ''}</div>
         ${s.status === 'waiting' && s.waiting_on ? `<div class="note"><b>Waiting for:</b> ${esc(s.waiting_on)}</div>` : ''}
-        <p class="mute">${ts.length} texts · ${sum(ts, 'sentences')} sentences · ${sum(ts, 'words').toLocaleString()} words · ${done} ready in ${esc(langName(lang))}${s.due ? ' · due ' + esc(s.due) : ''}${ts.some(t => D.segCount[t.id]) ? ` · <button class="x" data-act="word" data-s="${s.id}" data-l="${lang}">Download for Word</button>` : ''}</p>
+        <p class="mute">${ts.length} texts · ${sum(ts, 'sentences')} sentences · ${sum(ts, 'words').toLocaleString()} words · ${done} ready in ${esc(langName(lang))}${s.due ? ' · due ' + dmy(s.due) : ''}${ts.some(t => D.segCount[t.id]) ? ` · <button class="x" data-act="word" data-s="${s.id}" data-l="${lang}">Download for Word</button>` : ''}</p>
         ${ts.map(t => `<div class="row between comment"><a href="#text/${t.id}/${lang}">${esc(t.title)}</a><span class="row">${D.segCount[t.id] ? pill(jobOf(t.id, lang).status) : '<span class="mute">no English text yet</span>'}${E ? `<button class="x" data-act="setRemove" data-v="${s.id}" data-l="${t.id}">Remove</button>` : ''}</span></div>`).join('') || '<p class="mute">No texts in this set yet.</p>'}</div>`; }).join('') || '<div class="card">No sets yet.</div>');
 };
 
@@ -449,11 +456,16 @@ V.bibles = async () => {
       <td>${b.checker ? esc(pname(b.checker)) : ''}</td><td>${E || (b.checker && b.checker === D.uid) ? `<button class="btn" data-act="editBible" data-v="${l.code}">Edit</button>` : ''}</td></tr>`; }).join('')}</table></div>`;
 };
 
+const WORK = ['todo', 'translating', 'outdated'];
+// Done according to the initials in the old Excel tracker, but the translation itself is not in the dashboard.
+const inExcel = j => j.status === 'todo' && textFps(j.text_id).some(x => (x.fp.legacy || {})[j.lang]?.translated);
+const jobPill = j => inExcel(j) ? '<span class="pill s-excel" title="The old Excel tracker has initials for this one, but the translation is not in the dashboard yet">Done in the old Excel</span>' : pill(j.status);
+const claimBtn = j => can('translate') && WORK.includes(j.status) && D.myLangs.includes(j.lang) ? j.assignee === D.uid ? '<span class="pill s-live">Yours</span>' : j.assignee ? '' : `<button class="btn" data-act="claim" data-v="${j.text_id}" data-l="${j.lang}">I'll take this one</button>` : '';
 function jobTable(list, label, empty) {
   const multi = D.myLangs.length > 1, filtered = list.filter(x => !multi || ui.jl === 'all' || x.l === ui.jl), cap = 80;
   return (multi ? `<div class="row" style="margin-bottom:14px"><label>Language <select id="jl"><option value="all">All languages</option>${D.myLangs.map(l => `<option value="${l}" ${l === ui.jl ? 'selected' : ''}>${esc(langName(l))}</option>`).join('')}</select></label><span class="mute">${filtered.length > cap ? `Showing ${cap} of ${filtered.length}` : filtered.length + ' texts'}</span></div>` : '') +
-    (filtered.length ? `<div class="card scroll"><table><tr><th>Text</th><th>Focus points</th><th>Language</th><th>Status</th><th>Due</th><th></th></tr>${filtered.slice(0, cap).map(({ t, l, j }) =>
-      `<tr><td><b>${esc(t.title)}</b><br><span class="mute">${D.segCount[t.id]} sections</span></td><td class="mute">${t.kind === 'site' ? 'Website wording' : textFps(t.id).map(x => esc(x.fp.code + ' ' + x.fp.title)).join('<br>')}</td><td>${esc(langName(l))}</td><td>${pill(j.status)}</td><td>${esc(j.due || '')}</td><td><a class="btn" href="#text/${t.id}/${l}">${label}</a></td></tr>`).join('')}</table></div>` : `<div class="card">${empty}</div>`);
+    (filtered.length ? `<div class="card scroll"><table data-stack="1"><tr><th>Text</th><th>Focus points</th><th>Language</th><th>Status</th><th>Due</th><th></th></tr>${filtered.slice(0, cap).map(({ t, l, j }) =>
+      `<tr><td><div><b>${esc(t.title)}</b><br><span class="mute">${D.segCount[t.id]} sections</span></div></td><td class="mute"><div>${t.kind === 'site' ? 'Website wording' : textFps(t.id).map(x => esc(x.fp.code + ' ' + x.fp.title)).join('<br>')}</div></td><td>${esc(langName(l))}</td><td>${jobPill(j)}</td><td>${dmy(j.due)}</td><td><div class="row">${label === 'Translate' ? claimBtn(j) : ''}<a class="btn" href="#text/${t.id}/${l}">${label}</a></div></td></tr>`).join('')}</table></div>` : `<div class="card">${empty}</div>`);
 }
 // Translators can narrow the list to one set of texts that has been sent out.
 V.translate = async () => {
@@ -461,8 +473,12 @@ V.translate = async () => {
   const set = open.find(s => String(s.id) === String(ui.set)), inSet = set && new Set(items.filter(i => i.set_id === set.id).map(i => i.text_id));
   return head('Translate', 'Texts waiting for you in your languages. Anything assigned to you or where the English changed comes first.') +
     (open.length ? `<div class="row" style="margin-bottom:14px"><label>Set <select id="set"><option value="">All texts</option>${open.map(s => `<option value="${s.id}" ${s === set ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label></div>` : '') +
-    jobTable(queue('translate').filter(x => !inSet || inSet.has(x.t.id)), 'Translate', set ? 'Nothing left to translate in this set.' : 'Nothing to translate right now.');
+    jobTable(queue('translate').filter(x => !inSet || inSet.has(x.t.id)), 'Translate', set ? 'Nothing left to translate in this set.' : 'Nothing to translate right now.') + taken();
 };
+function taken() {
+  const js = D.jobs.filter(j => WORK.includes(j.status) && j.assignee && j.assignee !== D.uid && D.myLangs.includes(j.lang) && D.text[j.text_id]);
+  return js.length ? `<details class="card"><summary>Taken by someone else <span class="mute">${js.length}</span></summary>${js.map(j => `<div class="row between comment"><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id].title)}</a><span class="mute">${esc(pname(j.assignee))} · ${esc(langName(j.lang))}</span></div>`).join('')}</details>` : '';
+}
 V.proofread = () => head('Proofread', 'Every text gets two proofreads and two website checks, each by a different person. You cannot check your own translation.') + jobTable(queue('proofread'), 'Review', 'Nothing is waiting for you right now.');
 V.publish = () => head('Publish', 'These passed all four checks. Nothing reaches the website until it is published here.') + jobTable(queue('publish'), 'Review and publish', 'Nothing is ready to publish right now.');
 
@@ -505,6 +521,7 @@ function numbersMissing(en, tr) {
 const BOOKS = 'Genesis|Gen|Exodus|Exod?|Leviticus|Lev|Numbers|Num|Deuteronomy|Deut|Joshua|Josh|Judges|Judg|Ruth|Samuel|Sam|Kings|Kgs|Chronicles|Chr|Ezra|Nehemiah|Neh|Esther|Job|Psalms?|Ps|Proverbs|Prov|Ecclesiastes|Eccl|Song of Songs|Isaiah|Isa|Jeremiah|Jer|Lamentations|Lam|Ezekiel|Ezek|Daniel|Dan|Hosea|Joel|Amos|Obadiah|Jonah|Micah|Nahum|Habakkuk|Zephaniah|Haggai|Zechariah|Zech|Malachi|Mal|Matthew|Matt|Mark|Luke|John|Acts|Romans|Rom|Corinthians|Cor|Galatians|Gal|Ephesians|Eph|Philippians|Phil|Colossians|Col|Thessalonians|Thess|Timothy|Tim|Titus|Philemon|Hebrews|Heb|James|Peter|Pet|Jude|Revelation|Rev';
 const BIBLE_RE = new RegExp('(?:(?:[1-3]|I{1,3}) )?(?:' + BOOKS + ')\\.? \\d+:\\d+(?:[–-]\\d+)?', 'g');
 const bibleRefs = t => [...new Set(String(t).match(BIBLE_RE) || [])];
+const DMY = { day: 'numeric', month: 'short', year: 'numeric' }, dmy = d => d ? new Date(d + 'T00:00Z').toLocaleDateString('en-GB', { ...DMY, timeZone: 'UTC' }) : '';
 const today = () => new Date().toISOString().slice(0, 10);
 const awayOn = (u, day) => D.away.find(a => a.user_id === u && a.from_day <= day && a.to_day >= day);
 const earlierKey = (id, lang) => `iqp-earlier-${id}-${lang}`;
@@ -530,7 +547,8 @@ V.text = async (id, lang) => {
     q(sb.from('bible_versions').select('name,link').eq('lang', lang).maybeSingle())]);
   const rp = Object.fromEntries(reps.map(r => [r.segment_id, r])), other = Object.fromEntries(cmp.map(c => [c.segment_id, c.body]));
   const tr = Object.fromEntries(trs.map(x => [x.segment_id, x]));
-  const editing = can('translate') && mine && ['todo', 'translating', 'outdated'].includes(j.status);
+  const other1 = j.assignee && j.assignee !== D.uid && WORK.includes(j.status);
+  const editing = can('translate') && mine && WORK.includes(j.status) && !other1;
   const checking = can('proofread') && mine && ['pr1', 'pr2', 'web1', 'web2'].includes(j.status), block = checking ? proofBlock(j) : '';
   const sorts = mine && (can('translate') || can('proofread'));
   const rtl = D.lang[lang].rtl ? 'rtl' : '';
@@ -545,12 +563,15 @@ V.text = async (id, lang) => {
   return `<button class="btn" data-act="back" style="margin-bottom:16px">Back</button>
     ${head(itx(t.title, full.title_italics), `${esc(t.tradition)} · English version ${t.version}`)}<div class="row pick"><label>Language <select id="tlang" data-v="${t.id}">${D.langs.map(l => `<option value="${l.code}" ${l.code === lang ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label><label>Compare with <select id="cmp"><option value="">Nothing</option>${D.langs.filter(l => l.code !== lang).map(l => `<option value="${l.code}" ${l.code === ui.cmp ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label>${pill(j.status)}</div>
     <ol class="steps">${flow.map((s, i) => `<li class="${i < at || j.status === 'live' ? 'done' : i === at && j.status !== 'todo' ? 'now' : ''}">${s === 'translating' ? 'Translate' : s === 'approved' ? 'Publish' : STATUS[s]}</li>`).join('')}</ol>
-    ${site ? '<div class="note">This is the website\'s own wording, not a source text. Each piece is labelled with where it appears on the site.</div>' : `<div class="card" id="refs"><div class="row between"><h2>Date and references</h2>${can('english') ? `<button class="btn" data-act="editRefs" data-v="${t.id}">Edit</button>` : ''}</div>
+    ${site ? '<div class="note">This is the website\'s own wording, not a source text. Each piece is labelled with where it appears on the site.</div>' : `<div class="card" id="refs"><div class="row between"><h2>Date and references</h2>${can('english') ? `<div class="row">${full.source_key == null ? `<button class="btn d" data-act="dropText" data-v="${t.id}">Delete text</button>` : ''}<button class="btn" data-act="editRefs" data-v="${t.id}">Edit</button></div>` : ''}</div>
     <table><tr><th style="width:30%">Presumed composition date</th><td>${t.composed_label ? esc(t.composed_label) + (t.composed_year != null ? ` <span class="mute">(about ${yearLabel(t.composed_year)}, used for timelines)</span>` : '') : '<span class="mute">Not set</span>'}</td></tr>
     ${full.refs.map(r => `<tr><th>${esc(r.system)} referencing system</th><td>${esc(r.ref)}</td></tr>`).join('') || '<tr><th>Numerical references</th><td class="mute">None yet.</td></tr>'}</table>
     ${mss.length ? `<p style="margin-top:12px"><b>Manuscripts:</b> ${mss.map(m => `${esc(m.name)}${m.shelf_mark ? ' (' + esc(m.shelf_mark) + ')' : ''} <span class="pill ${m.dating === 'needs' ? 's-outdated' : ''}">${DATING[m.dating]}</span>${m.translate_this ? ' <span class="pill s-live">We translate this one</span>' : ''}`).join(' · ')} <a href="#manuscripts">All manuscripts</a></p>` : ''}</div>`}
     ${j.status === 'outdated' ? '<div class="note"><b>The English changed after this was translated.</b> The sections that changed show the old English above the translation.</div>' : ''}
     ${block ? `<div class="note">${block}</div>` : ''}
+    ${other1 && can('translate') && mine ? `<div class="note"><b>${esc(pname(j.assignee))} is working on this text.</b> So nobody overwrites their work, only they can type here. An organiser can give it to someone else.</div>` : ''}
+    ${editing && inExcel(j) ? '<div class="note"><b>The old Excel says this was already translated.</b> Look for that translation first, then paste it in here instead of translating it again.</div>' : ''}
+    ${editing && segs.length ? `<div class="row" style="margin-bottom:14px">${j.assignee === D.uid ? `<span class="pill s-live">Yours</span><button class="btn" data-act="release" data-v="${t.id}" data-l="${lang}">Give it back</button>` : claimBtn(j) + '<span class="mute">It also becomes yours when you save your first section.</span>'}</div>` : ''}
     ${open ? `<div class="note"><b>${open} comment${open > 1 ? 's' : ''} on sections still open.</b> They are shown under the section they are about.</div>` : ''}
     ${earlier && editing ? `<div class="card"><div class="row between"><h2>Earlier translation</h2><button class="x" data-act="dropEarlier" data-v="${id}" data-l="${lang}">Remove</button></div><p class="mute">It has a different number of sentences from the English, so it was not split into sections. Copy each part into its section below.</p><div class="src ${rtl}" dir="auto" style="white-space:pre-wrap">${esc(earlier)}</div></div>` : ''}
     ${Object.keys(drafts).length ? '<div class="note"><b>Typing from last time was put back.</b> It was not saved yet. Check it, then press Save draft.</div>' : ''}
@@ -664,46 +685,111 @@ function paintAudience() {
     $('#audwho').textContent = !x.langs.length && !x.roles.length ? 'Everyone' : to.length ? to.length + (to.length === 1 ? ' person: ' : ' people: ') + to.map(u => u.name).join(', ') : 'Nobody matches'; };
   f.addEventListener('change', show); show();
 }
-// One date poll: a column per date and a row per hour, as they fall in the chosen time zone.
+// Free time, a usual week: a column per day and a row per half hour, in the chosen time zone.
+// ponytail: zones on a quarter hour (Nepal) are rounded to the nearest half hour
+const gridZone = () => ui.zone === 'me' ? myZone() : ui.zone;
+const cellBtn = (x, c, r, w, most, name) => `<td><button type="button" class="a${Math.ceil(3 * w.length / most)} ${w.includes(D.uid) ? 'me' : ''}" data-cell="${x}" data-c="${c}" data-r="${r}" title="${esc(name + (w.length ? ': ' + w.map(pname).join(', ') : ''))}" aria-pressed="${w.includes(D.uid)}" aria-label="${esc(name)}: ${w.length} available">${w.length || ''}</button></td>`;
+function weekGrid(zone) {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], off = Math.round(zoneOff(zone) * 2), slot = (d, r) => (d * 48 + r - off + 672) % 336, by = {};
+  for (const a of D.avail) (by[a.half] ??= []).push(a.user_id);
+  const at = r => r === 48 ? 'midnight' : hourName(Math.floor(r / 2) + (r % 2 ? ':30' : ':00')), who = (d, r) => by[slot(d, r)] || [];
+  const most = Math.max(1, ...Object.values(by).map(w => w.length)), runs = [];   // shades are relative to the busiest time, so the best times stand out however big the team is
+  for (let d = 0; d < 7; d++) for (let r = 0, a = 0; r < 48; r++) { const n = who(d, r).length; if (r === 47 || who(d, r + 1).length !== n) { if (n > 1) runs.push({ n, len: r + 1 - a, s: `${days[d]} ${at(a)} to ${at(r + 1)}` }); a = r + 1; } }
+  runs.sort((a, b) => b.n - a.n || b.len - a.len);
+  return `<p>${runs.length ? 'Best times: <b>' + runs.slice(0, 3).map(b => `${b.s} (${b.n} people)`).join(', ') + '</b>' : 'No overlap yet.'}</p>
+    <table class="av week"><thead><tr><th></th>${days.map(d => `<th>${d}</th>`).join('')}</tr></thead><tbody>${Array.from({ length: 36 }, (_, i) => i + 12).map(r => `<tr class="${r % 2 ? 'half' : ''}"><th>${r % 2 ? '' : at(r)}</th>${days.map((d, c) => cellBtn(slot(c, r), c, r, who(c, r), most, `${d} ${at(r)} to ${at(r + 1)}`)).join('')}</tr>`).join('')}</tbody></table>`;
+}
+// One date poll: a column per date and a row per box, as they fall in the chosen time zone.
 function pollGrid(p, zone) {
-  const who = {}, cell = {};
+  const who = {}, cell = {}, ts = p.slots.map(x => Date.parse(x)).sort((a, b) => a - b), step = Math.min(36e5, ...ts.slice(1).map((x, i) => x - ts[i]).filter(Boolean));
   for (const a of D.pollAnswers) if (a.poll_id === p.id) (who[Date.parse(a.slot)] ??= []).push(a.user_id);
-  for (const x of p.slots) cell[inZone(new Date(x), zone)] = Date.parse(x);
+  for (const x of ts) cell[inZone(new Date(x), zone)] = x;
   const keys = Object.keys(cell).sort(), days = [...new Set(keys.map(k => k.slice(0, 10)))], hours = [...new Set(keys.map(k => k.slice(11)))].sort();
   const most = Math.max(1, ...Object.values(who).map(w => w.length)), done = new Set(Object.values(who).flat()), wait = D.profiles.filter(u => !done.has(u.id) && isFor(u.id, p));
   const best = keys.filter(k => who[cell[k]]).sort((a, b) => who[cell[b]].length - who[cell[a]].length).slice(0, 3), A = can('announce'), name = k => dayName(k.slice(0, 10)) + ' ' + hourName(k.slice(11));
+  const range = k => name(k) + ' to ' + hourName(inZone(new Date(cell[k] + step), zone).slice(11));
   return `<div class="comment" data-poll="${p.id}"><div class="row between"><h3>${esc(p.title)}${forTag(p)}</h3>${A ? `<button class="x" data-act="dropPoll" data-v="${p.id}">Remove</button>` : ''}</div>
-    <p>${best.length ? 'Best times: ' + best.map(k => `<b>${name(k)}</b> (${who[cell[k]].length})${A ? ` <button class="chip" data-act="meeting" data-v="${p.id}" data-l="${cell[k]}">Set this time</button>` : ''}`).join(' ') : 'Nobody has answered yet. Click every hour you can come.'}</p>
-    <div class="scroll"><table class="av poll"><tr><th></th>${days.map(d => `<th>${dayName(d)}</th>`).join('')}</tr>${hours.map(h => `<tr><th>${hourName(h)}</th>${days.map(d => { const k = d + 'T' + h, x = cell[k]; if (!x) return '<td></td>'; const w = who[x] || [];
-      return `<td><button class="a${Math.ceil(3 * w.length / most)} ${w.includes(D.uid) ? 'me' : ''}" data-act="pollPick" data-v="${p.id}" data-l="${x}" title="${esc(w.map(pname).join(', '))}" aria-pressed="${w.includes(D.uid)}" aria-label="${name(k)}: ${w.length} available">${w.length || ''}</button></td>`; }).join('')}</tr>`).join('')}</table></div>
+    <p>${best.length ? 'Best times: ' + best.map(k => `<b>${name(k)}</b> (${who[cell[k]].length})${A ? ` <button class="chip" data-act="meeting" data-v="${p.id}" data-l="${cell[k]}">Set this time</button>` : ''}`).join(' ') : 'Nobody has answered yet. Drag over every time you can come.'}</p>
+    <div class="scroll"><table class="av poll"><thead><tr><th></th>${days.map(d => `<th>${dayName(d)}</th>`).join('')}</tr></thead><tbody>${hours.map((h, r) => `<tr><th>${hourName(h)}</th>${days.map((d, c) => { const k = d + 'T' + h, x = cell[k]; return x ? cellBtn(x, c, r, who[x] || [], most, range(k)) : '<td></td>'; }).join('')}</tr>`).join('')}</tbody></table></div>
     <p class="mute">${done.size} answered${wait.length ? ' · not yet: ' + esc(wait.map(u => u.name).join(', ')) : ''}</p></div>`;
 }
+// Dragging over boxes adds or removes them all at once. Saved in the background, so the page never reloads under you.
+let paint = null, hold = null, saving = 0, queue1 = Promise.resolve();
+const between = (x, a, b) => x >= Math.min(a, b) && x <= Math.max(a, b);
+function sweep(to) {
+  const a = paint.from.dataset, b = to.dataset; paint.to = to;
+  paint.cells = [...paint.table.querySelectorAll('[data-cell]')].filter(x => between(+x.dataset.c, +a.c, +b.c) && between(+x.dataset.r, +a.r, +b.r));
+  paint.table.querySelectorAll('.sel').forEach(x => x.classList.remove('sel')); paint.cells.forEach(x => x.classList.add('sel'));
+}
+function paintStart(b) { paint = { from: b, table: b.closest('table'), add: b.getAttribute('aria-pressed') !== 'true' }; paint.table.classList.toggle('off', !paint.add); sweep(b); }
+function paintStop(save) {
+  clearTimeout(hold?.t); if (save && hold && !paint) paintStart(hold.b); hold = null;
+  if (!paint) return;
+  const { cells, add, table } = paint; paint = null;
+  table.querySelectorAll('.sel').forEach(x => x.classList.remove('sel'));
+  if (save) paintSave(cells, add, table);
+}
+function paintSave(cells, add, table) {
+  const box = table.closest('[data-poll]'), id = +box?.dataset.poll, focus = document.activeElement?.dataset?.cell;
+  const xs = cells.map(b => +b.dataset.cell).filter(x => { const has = table.querySelector(`[data-cell="${x}"]`).getAttribute('aria-pressed') === 'true'; return has !== add; });
+  if (!xs.length) return;
+  const set = new Set(xs), T = box ? 'poll_answers' : 'availability', col = box ? 'slot' : 'half', val = x => box ? new Date(x).toISOString() : x;
+  if (box) { D.pollAnswers = D.pollAnswers.filter(a => !(a.poll_id === id && a.user_id === D.uid && set.has(Date.parse(a.slot)))); if (add) D.pollAnswers.push(...xs.map(x => ({ poll_id: id, user_id: D.uid, slot: val(x) }))); }
+  else { D.avail = D.avail.filter(a => !(a.user_id === D.uid && set.has(a.half))); if (add) D.avail.push(...xs.map(half => ({ user_id: D.uid, half }))); }
+  if (box) { const sc = box.querySelector('.scroll'), [x, y] = [sc.scrollLeft, sc.scrollTop]; box.outerHTML = pollGrid(D.polls.find(p => p.id === id), gridZone()); const n = $(`[data-poll="${id}"] .scroll`); n.scrollLeft = x; n.scrollTop = y; }
+  else $('#week').innerHTML = weekGrid(gridZone());
+  if (focus) $(box ? `[data-poll="${id}"] [data-cell="${focus}"]` : `#week [data-cell="${focus}"]`)?.focus({ preventScroll: true });
+  saving++;
+  queue1 = queue1.then(async () => {
+    if (add) await q(sb.from(T).upsert(xs.map(x => ({ ...(box ? { poll_id: id } : {}), user_id: D.uid, [col]: val(x) })), { ignoreDuplicates: true }));
+    else for (let i = 0; i < xs.length; i += 100) { const del = sb.from(T).delete().eq('user_id', D.uid).in(col, xs.slice(i, i + 100).map(val)); await q(box ? del.eq('poll_id', id) : del); }
+    toast('Saved');
+  }).catch(e => { toast('That was not saved: ' + e.message, true); setTimeout(go); }).finally(() => saving--);
+}
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest?.('[data-cell]'); if (!b || e.button) return;
+  if (e.pointerType === 'mouse') paintStart(b); else { clearTimeout(hold?.t); hold = { b, t: setTimeout(() => { if (hold) { paintStart(hold.b); navigator.vibrate?.(10); } }, 300) }; }
+});
+document.addEventListener('pointermove', e => {
+  if (!paint) return;
+  if (e.pointerType === 'mouse' && !e.buttons) return paintStop(true);
+  const c = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-cell]'); if (c && c !== paint.to && paint.table.contains(c)) sweep(c);
+});
+document.addEventListener('pointerup', () => paintStop(true));
+document.addEventListener('pointercancel', () => paintStop(false));   // the finger is scrolling the page instead
+document.addEventListener('touchmove', e => { if (paint) e.preventDefault(); }, { passive: false });
+document.addEventListener('contextmenu', e => { if (hold || paint) e.preventDefault(); });
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-cell]'); if (b && e.detail === 0) { paintStart(b); paintStop(true); } });   // Enter and Space
+// A meeting in the person's own calendar app: a file any calendar opens, or a Google Calendar link.
+const calTime = t => new Date(t).toISOString().replace(/[-:]|\.\d+/g, ''), calEnd = m => calTime(Date.parse(m.starts_at) + 36e5);
+const gcal = m => 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: m.title, dates: calTime(m.starts_at) + '/' + calEnd(m), details: m.agenda || '', location: m.link || '' });
+const icsText = m => { const t = x => String(x || '').replace(/[\\;,]/g, c => '\\' + c).replace(/\r?\n/g, '\\n'); return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//IQP//Dashboard//EN', 'BEGIN:VEVENT', 'UID:iqp-meeting-' + m.id + '@intertextualquran.com', 'DTSTAMP:' + calTime(Date.now()), 'DTSTART:' + calTime(m.starts_at), 'DTEND:' + calEnd(m), 'SUMMARY:' + t(m.title), 'DESCRIPTION:' + t(m.agenda), 'LOCATION:' + t(m.link), 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n'); };
 V.team = async () => {
   const [ann, meet, avail, replies, polls, answers] = await Promise.all([q(sb.from('announcements').select('*').order('id', { ascending: false }).limit(50)), q(sb.from('meetings').select('*').gte('starts_at', new Date(Date.now() - 864e5).toISOString()).order('starts_at')), all('availability'), all('meeting_replies'), q(sb.from('date_polls').select('*').eq('closed', false).order('id', { ascending: false })), all('poll_answers')]);
-  D.avail = avail; D.polls = polls; D.pollAnswers = answers;
+  const past = await q(sb.from('meetings').select('*').lt('starts_at', new Date(Date.now() - 864e5).toISOString()).order('starts_at', { ascending: false }).limit(10));
+  D.avail = avail; D.ann = ann; D.meets = [...meet, ...past]; D.polls = polls; D.pollAnswers = answers;
   const zone = ui.zone === 'me' ? myZone() : ui.zone, open = polls.filter(p => p.slots.some(x => Date.parse(x) > Date.now()));
   // Each meeting in your own time and in Singapore time (Mary's), with who said they can come.
   const sgt = d => new Date(d).toLocaleString([], { timeZone: 'Asia/Singapore', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
   const rsvp = m => { const r = replies.filter(x => x.meeting_id === m.id), mine = r.find(x => x.user_id === D.uid), yes = r.filter(x => x.coming), no = r.filter(x => !x.coming);
     return `<div class="row" style="margin-top:8px"><span class="mute">Can you make it?</span><button class="btn ${mine?.coming === true ? 'p' : ''}" data-act="rsvp" data-v="${m.id}" data-l="1" aria-pressed="${mine?.coming === true}">Available</button><button class="btn ${mine?.coming === false ? 'p' : ''}" data-act="rsvp" data-v="${m.id}" data-l="0" aria-pressed="${mine?.coming === false}">Unavailable</button></div>
       <p class="mute" style="margin:6px 0 0">${yes.length} available${yes.length ? ': ' + esc(yes.map(x => pname(x.user_id)).join(', ')) : ''} · ${no.length} unavailable${no.length ? ': ' + esc(no.map(x => pname(x.user_id)).join(', ')) : ''} · ${D.profiles.filter(u => isFor(u.id, m) && !r.some(x => x.user_id === u.id)).length} not answered</p>`; };
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], who = x => avail.filter(a => a.slot === x).map(a => a.user_id), off = zoneOff(zone), whole = Math.floor(off), mins = Math.round((off - whole) * 60),
-    slot = (d, h) => (d * 24 + h - whole + 168) % 168, hl = h => (h % 12 || 12) + (mins ? ':' + mins : '') + (h < 12 ? 'am' : 'pm');
-  // shades are relative to the busiest hour, so the best times stand out however big the team is
-  const most = Math.max(1, ...Object.values(avail.reduce((m, a) => (m[a.slot] = (m[a.slot] || 0) + 1, m), {})));
-  const best = []; for (let d = 0; d < 7; d++) for (let h = 0; h < 24; h++) { const n = who(slot(d, h)).length; if (n > 1) best.push({ n, s: days[d] + ' ' + hl(h) }); } best.sort((a, b) => b.n - a.n);
+  const link = m => m.link ? `<a class="btn p" href="${esc(m.link)}" target="_blank" rel="noopener noreferrer">Join</a>` : '';
+  const row = m => `<div class="comment"><b>${esc(m.title)}</b>${m.series ? ' <span class="pill">Repeats</span>' : ''}${forTag(m)}<br>${esc(new Date(m.starts_at).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))} <span class="mute">your time · ${esc(sgt(m.starts_at))} Singapore</span>${m.agenda ? '<br><span class="mute" style="white-space:pre-wrap">' + esc(m.agenda) + '</span>' : ''}${notes(m)}
+    <div class="row" style="margin-top:8px">${link(m)}<button class="btn" data-act="toCal" data-v="${m.id}">Add to calendar</button><a class="btn" href="${esc(gcal(m))}" target="_blank" rel="noopener noreferrer">Google Calendar</a>${can('announce') ? `<button class="btn" data-act="meeting" data-e="${m.id}">Edit</button><button class="btn d" data-act="dropMeeting" data-v="${m.id}">Cancel meeting</button>` : ''}</div>${rsvp(m)}</div>`;
+  const notes = m => m.notes ? `<div class="gl" style="white-space:pre-wrap"><b>Notes:</b> ${esc(m.notes)}</div>` : '';
   return head('Team and meetings', 'Announcements, meetings and availability in one place, shown in your chosen time zone.') +
-    `<div class="two"><div class="card"><div class="row between"><h2>Announcements</h2>${can('announce') ? '<button class="btn" data-act="announce">Post</button>' : ''}</div>${ann.map(a => `<div class="comment"><b>${esc(pname(a.author))}</b> <span class="mute">${new Date(a.created_at).toLocaleDateString()}</span>${forTag(a)}<br>${esc(a.body)}</div>`).join('') || '<p class="mute">Nothing yet.</p>'}</div>
-    <div class="card"><div class="row between"><h2>Meetings</h2>${can('announce') ? '<button class="btn" data-act="meeting">Schedule</button>' : ''}</div>${meet.map(m => `<div class="comment"><b>${esc(m.title)}</b>${forTag(m)}<br>${esc(new Date(m.starts_at).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))} <span class="mute">your time · ${esc(sgt(m.starts_at))} Singapore</span>${m.agenda ? '<br><span class="mute">' + esc(m.agenda) + '</span>' : ''}${rsvp(m)}</div>`).join('') || '<p class="mute">No meetings scheduled. You get a notification when there is one, and reminders a day and an hour before.</p>'}</div></div>
+    `<div class="two"><div class="card"><div class="row between"><h2>Announcements</h2>${can('announce') ? '<button class="btn" data-act="announce">Post</button>' : ''}</div>${ann.map(a => `<div class="comment"><b>${esc(pname(a.author))}</b> <span class="mute">${new Date(a.created_at).toLocaleDateString('en-GB', DMY)}</span>${forTag(a)}<br><span style="white-space:pre-wrap">${esc(a.body)}</span>${can('announce') ? `<br><button class="x" data-act="announce" data-v="${a.id}">Edit</button> <button class="x" data-act="dropAnn" data-v="${a.id}">Remove</button>` : ''}</div>`).join('') || '<p class="mute">Nothing yet.</p>'}</div>
+    <div class="card"><div class="row between"><h2>Meetings</h2>${can('announce') ? '<button class="btn" data-act="meeting">Schedule</button>' : ''}</div>${meet.slice(0, 4).map(row).join('') || '<p class="mute">No meetings scheduled. You get a notification when there is one, and reminders a day and an hour before.</p>'}${meet.length > 4 ? `<details><summary>${meet.length - 4} more</summary>${meet.slice(4).map(row).join('')}</details>` : ''}${past.length ? `<details><summary>Earlier meetings</summary>${past.map(m => `<div class="comment"><b>${esc(m.title)}</b> <span class="mute">${new Date(m.starts_at).toLocaleDateString('en-GB', DMY)}</span>${notes(m) || '<br><span class="mute">No notes.</span>'}${can('announce') ? `<br><button class="x" data-act="meeting" data-e="${m.id}">${m.notes ? 'Edit' : 'Add'} notes</button>` : ''}</div>`).join('')}</details>` : ''}</div></div>
     ${prayerCard(true)}
-    <div class="card"><div class="row between"><h2>Away dates</h2><button class="btn" data-act="addAway">Add your dates</button></div>${D.away.filter(a => a.to_day >= today()).sort((a, b) => a.from_day.localeCompare(b.from_day)).map(a => `<div class="row between comment"><span><b>${esc(pname(a.user_id))}</b> · ${esc(a.from_day)} to ${esc(a.to_day)}${a.note ? ' · <span class="mute">' + esc(a.note) + '</span>' : ''}${awayOn(a.user_id, today()) === a ? ' <span class="pill s-outdated">Away now</span>' : ''}</span>${a.user_id === D.uid ? `<button class="x" data-act="dropAway" data-v="${a.id}">Remove</button>` : ''}</div>`).join('') || '<p class="mute">Nobody has marked time away. People who are away show as such when texts are assigned.</p>'}</div>
-    <div class="card scroll"><div class="row between"><h2>When can everyone meet?</h2><label>Time zone <select id="tz"><option value="me" ${ui.zone === 'me' ? 'selected' : ''}>My time (${esc(myZone().split('/').pop().replace(/_/g, ' '))})</option>${ZONES.map(([z, n]) => `<option value="${z}" ${z === ui.zone ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
-    <p class="mute">Hours are in the time zone chosen above. Click an hour to add or remove yourself. A thick border marks yours.</p>
+    <div class="card"><div class="row between"><h2>Away dates</h2><button class="btn" data-act="addAway">Add your dates</button></div>${D.away.filter(a => a.to_day >= today()).sort((a, b) => a.from_day.localeCompare(b.from_day)).map(a => `<div class="row between comment"><span><b>${esc(pname(a.user_id))}</b> · ${dmy(a.from_day)} to ${dmy(a.to_day)}${a.note ? ' · <span class="mute">' + esc(a.note) + '</span>' : ''}${awayOn(a.user_id, today()) === a ? ' <span class="pill s-outdated">Away now</span>' : ''}</span>${a.user_id === D.uid ? `<button class="x" data-act="dropAway" data-v="${a.id}">Remove</button>` : ''}</div>`).join('') || '<p class="mute">Nobody has marked time away. People who are away show as such when texts are assigned.</p>'}</div>
+    <div class="card"><div class="row between"><h2>When can everyone meet?</h2><label>Time zone <select id="tz"><option value="me" ${ui.zone === 'me' ? 'selected' : ''}>My time (${esc(myZone().split('/').pop().replace(/_/g, ' '))})</option>${ZONES.map(([z, n]) => `<option value="${z}" ${z === ui.zone ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
+    <p class="mute">Hours are in the time zone chosen above. <b>Drag over the boxes when you are free</b>, or click one. Do it again to remove them. On a phone, tap a box, or hold and then drag. A thick border marks yours, and it saves by itself.</p>
     <div class="row between"><h3>Specific dates</h3>${can('announce') ? '<button class="btn" data-act="askDates">Ask about dates</button>' : ''}</div>
     ${open.map(p => pollGrid(p, zone)).join('') || '<p class="mute">Nothing to answer right now.</p>'}
     <h3 style="margin-top:26px">A usual week</h3>
-    <p>${best.length ? 'Best times: <b>' + best.slice(0, 3).map(b => b.s + ' (' + b.n + ' people)').join(', ') + '</b>' : 'No overlap yet.'}</p><p class="mute">The hours you are free in most weeks. Fill it in once.</p>
-    <table class="av"><tr><th></th>${days.map(d => `<th>${d}</th>`).join('')}</tr>${Array.from({ length: 18 }, (_, i) => i + 6).map(h => `<tr><th>${hl(h)}</th>${days.map((d, i) => { const x = slot(i, h), w = who(x); return `<td><button class="a${Math.ceil(3 * w.length / most)} ${w.includes(D.uid) ? 'me' : ''}" data-act="avail" data-v="${x}" title="${esc(w.map(pname).join(', '))}" aria-label="${d} ${hl(h)}: ${w.length} available">${w.length || ''}</button></td>`; }).join('')}</tr>`).join('')}</table></div>`;
+    <p class="mute">The hours you are free in most weeks. Fill it in once. Each box is half an hour, so the box beside 9am is 9 to 9:30 and the one under it is 9:30 to 10.</p>
+    <div id="week">${weekGrid(zone)}</div></div>`;
 };
 
 // One week in a few lines: what got done, what's late, what's stuck. Saved every Monday 9am Singapore time.
@@ -712,7 +798,7 @@ function weekCard(w, title) {
   return `<div class="card"><h2>${title}</h2>
     <p><b>${w.sent}</b> sent to proofreading · <b>${w.checks}</b> checks passed · <b>${w.published}</b> published · <b>${w.tickets}</b> new tickets</p>
     ${w.people.length ? `<p><b>Who did the work:</b> ${w.people.map(p => esc(p.name) + ' (' + p.n + ')').join(', ')}</p>` : '<p class="mute">Nobody sent or checked anything.</p>'}
-    ${w.late.length ? `<p><b>Late:</b><br>${w.late.map(x => job(x) + ' · due ' + esc(x.due)).join('<br>')}</p>` : ''}
+    ${w.late.length ? `<p><b>Late:</b><br>${w.late.map(x => job(x) + ' · due ' + dmy(x.due)).join('<br>')}</p>` : ''}
     ${w.stuck.length ? `<p><b>Not moved for a week or more:</b><br>${w.stuck.map(x => job(x) + ' · ' + esc(STATUS[x.status]) + ', ' + x.days + ' days').join('<br>')}</p>` : ''}
     ${w.quiet.length ? `<p><b>Website languages with nothing happening for two weeks:</b> ${w.quiet.map(l => `<span class="pill">${esc(langName(l))}</span>`).join(' ')}</p>` : ''}</div>`;
 }
@@ -758,21 +844,21 @@ V.reports = async () => {
     <text x="44" y="${py(0) + 4}" font-size="12" fill="#5d6470" text-anchor="end">0</text><text x="44" y="${py(total) + 4}" font-size="12" fill="#5d6470" text-anchor="end">${total}</text>
     <line x1="${px(nowT)}" y1="${py(ready)}" x2="${px(goalT)}" y2="${py(total)}" stroke="#a6854a" stroke-width="2" stroke-dasharray="6 5"/><polyline points="${line}" fill="none" stroke="#3a5a40" stroke-width="3"/><circle cx="${px(nowT)}" cy="${py(ready)}" r="5" fill="#3a5a40"/>
     <text x="${px(t0)}" y="${H - 8}" font-size="12" fill="#5d6470">${esc(mon(t0))}</text><text x="${px(nowT)}" y="${H - 8}" font-size="12" fill="#1a1f2b" text-anchor="middle">Today</text><text x="${px(goalT)}" y="${H - 8}" font-size="12" fill="#5d6470" text-anchor="end">Goal: ${esc(mon(goalT))}</text></svg>
-    <p class="mute"><span style="color:#3a5a40">━</span> ready so far · <span style="color:#a6854a">┅</span> the pace needed from today</p></div>
+    <p class="mute"><span style="color:#3a5a40">━</span> ready so far · <span style="color:#7d6230">┅</span> the pace needed from today</p></div>
     <div class="two"><div class="card"><div class="row between"><h2>Board report</h2><label>Month <input type="month" id="bm" value="${bm}"></label></div><textarea id="board" readonly style="min-height:230px;width:100%">${esc(board)}</textarea><button class="btn" data-act="copy" data-v="#board" style="margin-top:8px">Copy</button></div>
     <div class="card"><h2>Credits for the website</h2><p class="mute">Everyone who translated or checked a text that is ready or published.</p><textarea id="credits" readonly style="min-height:190px;width:100%">${esc(credits || 'Nothing is ready yet, so there is nobody to credit yet.')}</textarea><button class="btn" data-act="copy" data-v="#credits" style="margin-top:8px">Copy</button></div></div>
     <div class="card"><div class="row between"><h2>Update for churches and supporters</h2><label>Language <select id="ul">${D.langs.map(l => `<option value="${l.code}" ${l.code === ul ? 'selected' : ''}>${esc(l.name)}</option>`).join('')}</select></label></div><textarea id="lupd" readonly style="min-height:230px;width:100%">${esc(languageUpdate(ul))}</textarea><button class="btn" data-act="copy" data-v="#lupd" style="margin-top:8px">Copy</button></div>
     <div class="card scroll"><h2>Workload</h2>${load.length ? `<table><tr><th>Name</th><th>Texts to translate</th><th>Due in 7 days</th><th>Late</th><th>Checks waiting in their languages</th></tr>${load.map(x => `<tr><td><b>${esc(x.u.name)}</b></td><td>${x.n}</td><td>${x.soon}</td><td>${x.late ? `<span class="pill s-outdated">${x.late}</span>` : 0}</td><td>${x.checks}</td></tr>`).join('')}</table>` : '<p class="mute">Nobody has open work right now.</p>'}</div>` +
     (past.length ? `<details class="card"><summary>Earlier weekly summaries</summary>${past.map(p => weekCard(p.data, 'Week to ' + new Date(p.week_end).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' }))).join('')}</details>` : '') +
     `<div class="two"><div class="card"><h2>Languages with nothing started</h2><p>${idle.map(l => `<span class="pill">${esc(langName(l))}</span>`).join(' ') || 'None. Every language has started.'}</p></div>
-    <div class="card"><h2>Overdue</h2>${overdue.map(j => `<div class="comment"><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id]?.title)}</a> · ${esc(langName(j.lang))} · due ${esc(j.due)} · ${j.assignee ? esc(pname(j.assignee)) : 'unassigned'}</div>`).join('') || '<p class="mute">Nothing overdue.</p>'}</div></div>
+    <div class="card"><h2>Overdue</h2>${overdue.map(j => `<div class="comment"><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id]?.title)}</a> · ${esc(langName(j.lang))} · due ${dmy(j.due)} · ${j.assignee ? esc(pname(j.assignee)) : 'unassigned'}</div>`).join('') || '<p class="mute">Nothing overdue.</p>'}</div></div>
     <div class="card scroll"><h2>By topic</h2><table><tr><th>Topic</th><th>Texts to translate</th><th>Translated</th><th></th><th>Fully translated in</th></tr>${tops.map(x => `<tr><td><b>${esc(topicName(x.tp))}</b></td><td>${x.ts}</td><td><div class="bar"><i style="width:${x.done * 100}%;background:var(--brand)"></i></div></td><td>${Math.round(x.done * 100)}%</td><td>${x.full} of ${ls.length} languages</td></tr>`).join('')}</table></div>
     <div class="card scroll"><h2>By person</h2><table><tr><th>Name</th><th>Sentences translated</th><th>This month</th><th>Texts translated</th><th>Proofreads</th><th>Website checks</th></tr>${ppl.map(x => `<tr><td><b>${esc(x.u.name)}</b></td><td>${st[x.u.id]?.sentences || 0}</td><td>${st[x.u.id]?.this_month || 0}</td><td>${x.a}</td><td>${x.b}</td><td>${x.c}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">Nothing done in the dashboard yet.</td></tr>'}</table></div>`;
 };
 
 V.log = async () => {
-  const rows = await q(sb.from('activity').select('*').order('id', { ascending: false }).limit(300));
-  return head('Activity log', 'Every step in the workflow, with who did it and when.') + `<div class="card">${logRows(rows)}</div>`;
+  const [rows, bad] = await Promise.all([q(sb.from('activity').select('*').order('id', { ascending: false }).limit(300)), can('accounts') ? q(sb.from('client_errors').select('*').order('id', { ascending: false }).limit(30)) : []]);
+  return head('Activity log', 'Every step in the workflow, with who did it and when.') + (bad.length ? `<details class="card"><summary>Pages that broke for someone <span class="mute">${bad.length}</span></summary>${bad.map(x => `<div class="comment"><b>${esc(pname(x.user_id))}</b> · ${esc(x.page)} · <span class="mute">${new Date(x.created_at).toLocaleString()}</span><br><span class="mute">${esc(x.message.slice(0, 200))}</span></div>`).join('')}</details>` : '') + `<div class="card">${logRows(rows)}</div>`;
 };
 
 V.people = async () => {
@@ -785,8 +871,8 @@ V.people = async () => {
   const permOn = (r, p) => D.rolePerms.some(x => x.role === r && x.perm === p);
   return head('People and roles', 'Each person sees only what their roles and languages allow.') +
     `<div class="card scroll"><div class="row between"><h2>People</h2><div class="row">${can('languages') ? '<button class="btn" data-act="addLang">Add language</button>' : ''}${A ? '<button class="btn p" data-act="addPerson">Create account</button>' : ''}</div></div>
-    <table><tr><th>Name</th><th>Roles</th><th>Languages</th><th></th></tr>${D.profiles.map(u => `<tr><td><b>${esc(u.name)}</b> <span class="mute">${esc(u.initials)}</span>${two.has(u.id) ? ' <span class="pill s-live">Two-step on</span>' : ''}${A && !u.own_password ? ' <span class="pill">Password not changed yet</span>' : ''}</td><td>${esc(rolesOf(u.id).join(', ') || 'None')}</td><td>${esc(langsOf(u.id))}</td><td><div class="row">${can('people') && u.id !== D.uid ? `<button class="btn" data-act="person" data-v="${u.id}">Edit</button>` : ''}${A ? `<button class="btn" data-act="setPassword" data-v="${u.id}">Set password</button>` : ''}${A && two.has(u.id) && u.id !== D.uid ? `<button class="btn" data-act="resetMfa" data-v="${u.id}">Reset two-step</button>` : ''}</div></td></tr>`).join('')}</table>
-    <p class="mute">${A ? 'Only admins can create accounts and set passwords. Project addresses only (@intertextualquran.com).' : 'New accounts and passwords: ask Mary or Abd.'}</p></div>
+    <table><tr><th>Name</th><th>Roles</th><th>Languages</th><th></th></tr>${D.profiles.map(u => `<tr><td><b>${esc(u.name)}</b> <span class="mute">${esc(u.initials)}</span>${two.has(u.id) ? ' <span class="pill s-live">Two-step on</span>' : ''}${A && !u.own_password ? ' <span class="pill">Password not changed yet</span>' : ''}</td><td>${esc(rolesOf(u.id).join(', ')) || '<span class="pill s-outdated">No access</span>'}</td><td>${esc(langsOf(u.id))}</td><td><div class="row">${can('people') && u.id !== D.uid ? `<button class="btn" data-act="person" data-v="${u.id}">Edit</button>` : ''}${A ? `<button class="btn" data-act="setPassword" data-v="${u.id}">Set password</button>` : ''}${A && two.has(u.id) && u.id !== D.uid ? `<button class="btn" data-act="resetMfa" data-v="${u.id}">Reset two-step</button>` : ''}${A && u.id !== D.uid && rolesOf(u.id).length ? `<button class="btn d" data-act="removeAccess" data-v="${u.id}">Remove access</button>` : ''}</div></td></tr>`).join('')}</table>
+    <p class="mute">${A ? 'Only admins can create accounts and set passwords. Project addresses only (@intertextualquran.com).' : 'New accounts and passwords: ask Mary, Abd or Sharu.'}</p></div>
     <div class="card scroll"><div class="row between"><h2>What each role can do</h2>${R ? '<button class="btn" data-act="addRole">Create role</button>' : ''}</div>
     <table><tr><th>Permission</th>${D.roles.map(r => `<th class="center">${esc(r.name)}</th>`).join('')}</tr>${Object.entries(PERMS).map(([p, n]) => `<tr><td>${n}</td>${D.roles.map(r => `<td class="center"><input type="checkbox" data-perm="${p}" data-r="${esc(r.key)}" ${permOn(r.key, p) ? 'checked' : ''} ${R && r.key !== 'admin' ? '' : 'disabled'} aria-label="${esc(r.name)}: ${n}"></td>`).join('')}</tr>`).join('')}</table>
     <p class="mute">${R ? 'Tick or untick a box and that role changes straight away. The Admin role always has everything.' : 'Only an admin can change these.'}</p></div>`;
@@ -797,14 +883,16 @@ const snip = (text, term) => { const t = String(text), i = t.toLowerCase().index
 V.mine = async () => {
   const me = D.uid, T = ['todo', 'translating', 'outdated'];
   const mineT = D.jobs.filter(j => T.includes(j.status) && (j.assignee === me || (!j.assignee && j.translated_by === me && j.status !== 'todo'))).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'));
+  const free = can('translate') ? queue('translate').filter(x => !x.j.assignee && !inExcel(x.j)) : [];
   const checks = can('proofread') ? queue('proofread') : [], sent = D.jobs.filter(j => j.translated_by === me && ['pr1', 'pr2', 'web1', 'web2'].includes(j.status));
   const done = D.jobs.filter(j => [j.translated_by, j.p1, j.p2, j.w1, j.w2].includes(me) && rank(j.status) >= rank('pr1')).length;
   const tickets = can('tickets') ? await q(sb.from('tickets').select('id,title,status').eq('assignee', me).neq('status', 'done')) : [];
-  const away = awayOn(me, today()), row = j => `<div class="row between comment"><span><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id]?.title)}</a> · ${esc(langName(j.lang))}</span><span class="row">${pill(j.status)}${j.due ? `<span class="${j.due < today() ? 'pill s-outdated' : 'mute'}">due ${esc(j.due)}</span>` : ''}</span></div>`;
+  const away = awayOn(me, today()), row = j => `<div class="row between comment"><span><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id]?.title)}</a> · ${esc(langName(j.lang))}</span><span class="row">${pill(j.status)}${j.due ? `<span class="${j.due < today() ? 'pill s-outdated' : 'mute'}">due ${dmy(j.due)}</span>` : ''}</span></div>`;
   const card = (h, rows, empty, more = '') => `<div class="card"><h2>${h} <span class="mute">${rows.length}</span></h2>${rows.slice(0, 15).map(row).join('') || `<p class="mute">${empty}</p>`}${rows.length > 15 ? `<p class="mute">And ${rows.length - 15} more. ${more}</p>` : ''}</div>`;
   return head('My work', `Hello ${esc(D.me.name)}. Everything that is waiting for you, in one place.`) +
-    (away ? `<div class="note">You are marked as away until ${esc(away.to_day)}.</div>` : '') + prayerCard(false) +
-    (can('translate') ? card('To translate', mineT, 'Nothing is assigned to you. Pick a text under Translate.') : '') +
+    (away ? `<div class="note">You are marked as away until ${dmy(away.to_day)}.</div>` : '') + prayerCard(false) +
+    (can('translate') ? card('To translate', mineT, 'Nothing is assigned to you yet.') : '') +
+    (can('translate') && !mineT.length && free.length ? `<div class="card"><h2>Pick your first text</h2><p class="mute">Nobody has these yet. Take one and it is yours, so nobody else translates it at the same time.</p>${free.slice(0, 5).map(({ t, l, j }) => `<div class="row between comment"><span><a href="#text/${t.id}/${l}">${esc(t.title)}</a> · ${esc(langName(l))} · <span class="mute">${D.segCount[t.id]} sections</span></span>${claimBtn(j)}</div>`).join('')}<p class="mute"><a href="#translate">See all ${free.length} under Translate</a></p></div>` : '') +
     (can('proofread') ? card('Waiting for your check', checks.map(x => x.j), 'Nothing is waiting for you.', 'See them all under <a href="#proofread">Proofread</a>.') : '') +
     (can('translate') ? card('Sent on, being checked', sent, 'Nothing of yours is being checked right now.') : '') +
     (tickets.length ? `<div class="card"><h2>Your tickets <span class="mute">${tickets.length}</span></h2>${tickets.map(k => `<div class="comment"><a href="#ticket/${k.id}">${esc(k.title)}</a> · ${TSTAT[k.status]}</div>`).join('')}</div>` : '') +
@@ -815,7 +903,7 @@ V.sheet = async () => {
   return head('Sheet check', 'What to fix in the spreadsheet, and what was changed here that the spreadsheet does not have yet.') +
     `<div class="card scroll"><div class="row between"><h2>To fix in the spreadsheet ${r ? `<span class="mute">${r.items.length}</span>` : ''}</h2>${r?.items.length ? '<button class="btn" data-act="sheetCsv">Download the list for Excel</button>' : ''}</div>${!r ? '<p class="mute">This fills in the next time the spreadsheet is brought in.</p>' : `<p class="mute">From the spreadsheet brought in on ${new Date(r.at).toLocaleString()}.</p>${r.items.length ? `<div class="row" style="margin-bottom:10px">${[['no source text', 'No source text'], ['no composition date', 'No date'], ['quotation mark', 'Quotation marks'], ['bracket', 'Brackets'], ['different copies', 'Rows differ'], ['probably', 'Likely typos']].map(([k, l]) => [k, l, r.items.filter(x => x.problem.toLowerCase().includes(k)).length]).filter(x => x[2]).map(([k, l, n]) => `<button class="chip" data-act="fillq" data-v="${k}">${l} <b>${n}</b></button>`).join('')}<button class="chip" data-act="fillq" data-v="">All</button></div><input type="text" id="q" placeholder="Search" aria-label="Search the list" style="margin-bottom:10px"><table><tr><th>Sheet</th><th>Cell</th><th>Text</th><th>What to look at</th></tr>${r.items.map(x => `<tr data-s="${esc((x.sheet + ' ' + x.title + ' ' + x.problem).toLowerCase())}"><td>${esc(x.sheet)}</td><td><b>${esc(x.cell)}</b></td><td>${esc(x.title)}</td><td>${esc(x.problem)}</td></tr>`).join('')}</table>` : '<p>Nothing to fix. 🎉</p>'}`}</div>
     <div class="card scroll"><h2>English changed in the dashboard <span class="mute">${edits.filter(e => !e.copied).length} not copied yet</span></h2><p class="mute">The spreadsheet stays the master copy. Copy each change into it, then tick it off, or the next import will put the old English back.</p>
-    ${edits.length ? `<table><tr><th>Text</th><th>Section</th><th>Change</th><th>Who</th><th>Copied</th></tr>${edits.map(e => `<tr class="${e.copied ? 'mute' : ''}"><td><a href="#text/${e.text_id}/${D.myLangs[0] || 'ar'}">${esc(D.text[e.text_id]?.title || 'A deleted text')}</a></td><td>${e.n}</td><td>${e.old_body == null ? '<b>Added:</b> ' + esc(e.new_body) : e.new_body == null ? '<b>Removed:</b> ' + esc(e.old_body) : diff(e.old_body, e.new_body)}</td><td>${esc(pname(e.author))}<br><span class="mute">${new Date(e.created_at).toLocaleDateString()}</span></td><td class="center"><input type="checkbox" data-copied="${e.id}" ${e.copied ? 'checked' : ''} ${E ? '' : 'disabled'} aria-label="Copied into the spreadsheet"></td></tr>`).join('')}</table>` : '<p class="mute">Nobody has changed the English here.</p>'}</div>`;
+    ${edits.length ? `<table><tr><th>Text</th><th>Section</th><th>Change</th><th>Who</th><th>Copied</th></tr>${edits.map(e => `<tr class="${e.copied ? 'mute' : ''}"><td><a href="#text/${e.text_id}/${D.myLangs[0] || 'ar'}">${esc(D.text[e.text_id]?.title || 'A deleted text')}</a></td><td>${e.n}</td><td>${e.old_body == null ? '<b>Added:</b> ' + esc(e.new_body) : e.new_body == null ? '<b>Removed:</b> ' + esc(e.old_body) : diff(e.old_body, e.new_body)}</td><td>${esc(pname(e.author))}<br><span class="mute">${new Date(e.created_at).toLocaleDateString('en-GB', DMY)}</span></td><td class="center"><input type="checkbox" data-copied="${e.id}" ${e.copied ? 'checked' : ''} ${E ? '' : 'disabled'} aria-label="Copied into the spreadsheet"></td></tr>`).join('')}</table>` : '<p class="mute">Nobody has changed the English here.</p>'}</div>`;
 };
 // ---------- the team map, the timeline, connections, the meeting page, and the cards that go with them ----------
 const STAR = 'M0-11 3.2-3.4 11-3.4 4.6 1.3 6.8 9 0 4.4-6.8 9-4.6 1.3-11-3.4-3.2-3.4Z';
@@ -831,7 +919,7 @@ V.map = async () => {
   }).join('');
   placed.forEach(p => (by[p.country] ||= []).push(p));
   const n = Object.keys(by).length, missing = D.profiles.filter(p => !WORLD.PLACES[p.country]);
-  return head('Our team', `${placed.length} of ${D.profiles.length} of us are on the map, in ${n} ${n === 1 ? 'country' : 'countries'}. One star for each person.`) +
+  return head('Team map', `${placed.length} of ${D.profiles.length} of us are on the map, in ${n} ${n === 1 ? 'country' : 'countries'}. One star for each person.`) +
     `<div class="row" style="margin-bottom:14px"><button class="btn p" data-act="place" data-v="${D.uid}">${WORLD.PLACES[D.me.country] ? 'Change my place' : 'Put me on the map'}</button>${KINDS.map(([k, c]) => `<span class="key"><svg width="16" height="16" viewBox="-12 -12 24 24" aria-hidden="true"><path d="${STAR}" fill="${c}"/></svg>${k}</span>`).join('')}</div>
     <div class="card map"><svg viewBox="0 0 2000 800" role="img" aria-label="World map with a star for each team member. The same list is below."><path d="${WORLD.LAND}" fill="#fff" stroke="#5b6b8a" stroke-width="1" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>${stars}</svg></div>
     <div class="card"><h2>Where everyone is</h2>${Object.keys(by).sort().map(c => `<div class="comment"><b>${esc(c)}</b> · ${by[c].map(p => esc(p.name) + (p.city ? ' <span class="mute">(' + esc(p.city) + ')</span>' : '')).join(', ')}</div>`).join('') || '<p class="mute">Nobody is on the map yet.</p>'}
@@ -899,14 +987,14 @@ V.brief = async () => {
   const stuck = D.jobs.filter(j => busy.includes(j.status) && j.updated_at < old && D.text[j.text_id]).sort((a, b) => a.updated_at.localeCompare(b.updated_at));
   const late = D.jobs.filter(j => j.due && j.due < today() && rank(j.status) < rank('approved') && D.text[j.text_id]);
   const fresh = D.profiles.filter(p => p.created_at >= since), away = D.away.filter(a => a.to_day >= today());
-  const row = j => `<div class="row between comment"><span><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id].title)}</a> · ${esc(langName(j.lang))} · ${j.assignee ? esc(pname(j.assignee)) : 'nobody assigned'}</span><span class="row">${pill(j.status)}<span class="mute">${j.due && j.due < today() ? 'due ' + esc(j.due) : 'no change since ' + new Date(j.updated_at).toLocaleDateString()}</span></span></div>`;
+  const row = j => `<div class="row between comment"><span><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id].title)}</a> · ${esc(langName(j.lang))} · ${j.assignee ? esc(pname(j.assignee)) : 'nobody assigned'}</span><span class="row">${pill(j.status)}<span class="mute">${j.due && j.due < today() ? 'due ' + dmy(j.due) : 'no change since ' + new Date(j.updated_at).toLocaleDateString('en-GB', DMY)}</span></span></div>`;
   const card = (h, rows, empty) => `<div class="card"><h2>${h} <span class="mute">${rows.length}</span></h2>${rows.slice(0, 12).join('') || `<p class="mute">${empty}</p>`}${rows.length > 12 ? `<p class="mute">And ${rows.length - 12} more.</p>` : ''}</div>`;
-  return head('Meeting page', 'Everything to go through in a meeting, on one page. Nothing to prepare.') +
-    `<div class="row" style="margin-bottom:14px"><label>Since <input type="date" id="since" value="${since}"></label><button class="btn" data-act="print">Print</button>${last ? `<span class="mute">Last meeting: ${esc(last.title)}, ${new Date(last.starts_at).toLocaleDateString()}</span>` : ''}</div>
+  return head('Meeting summary', 'Everything to go through in a meeting, on one page. Nothing to prepare.') +
+    `<div class="row" style="margin-bottom:14px"><label>Since <input type="date" id="since" value="${since}"></label><button class="btn" data-act="print">Print</button>${last ? `<span class="mute">Last meeting: ${esc(last.title)}, ${new Date(last.starts_at).toLocaleDateString('en-GB', DMY)}</span>` : ''}</div>
     <div class="stats"><div><b>${n(/^started translating/)}</b>translations started</div><div><b>${n(/^sent ".*proofreading/)}</b>sent to proofreading</div><div><b>${n(/^approved/)}</b>checks passed</div><div><b>${n(/^published/)}</b>published</div><div><b>${fresh.length}</b>new ${fresh.length === 1 ? 'person' : 'people'}</div></div>` +
     card('Stuck for two weeks or more', stuck.map(row), 'Nothing is stuck.') + card('Past its due date', late.map(row), 'Nothing is late.') +
     (can('tickets') ? card('Open tickets', tickets.map(k => `<div class="row between comment"><a href="#ticket/${k.id}">${esc(k.title)}</a><span class="mute">${TSTAT[k.status]}</span></div>`), 'No open tickets.') : '') +
-    card('Away', away.map(a => `<div class="comment"><b>${esc(pname(a.user_id))}</b> · ${esc(a.from_day)} to ${esc(a.to_day)}${a.note ? ' · ' + esc(a.note) : ''}</div>`), 'Nobody is away.') +
+    card('Away', away.map(a => `<div class="comment"><b>${esc(pname(a.user_id))}</b> · ${dmy(a.from_day)} to ${dmy(a.to_day)}${a.note ? ' · ' + esc(a.note) : ''}</div>`), 'Nobody is away.') +
     (fresh.length ? card('New on the team', fresh.map(p => `<div class="comment"><b>${esc(p.name)}</b></div>`), '') : '');
 };
 
@@ -970,7 +1058,7 @@ V.account = async () => {
     <div class="card"><h2>Time zone</h2><p class="mute">Times in the dashboard are shown in this time zone. Right now it is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} for you.</p><label class="field">Time zone<select id="mytz"><option value="">Same as this device (${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)})</option>${Intl.supportedValuesOf('timeZone').map(z => `<option ${z === D.me.tz ? 'selected' : ''}>${z}</option>`).join('')}</select></label>
       <h2 style="margin-top:22px">Use it like an app</h2><p class="mute">Install the dashboard on this computer or phone: it gets its own icon and opens in its own window.</p><div id="installbox">${installBox()}</div></div></div>
     <div class="card"><h2>Change your password</h2>${D.me.own_password ? '' : '<p class="note">You are still using the password you were given. Choose your own so only you know it.</p>'}<form id="pwform" class="narrow"><label class="field">Current password<input type="password" name="old" required autocomplete="current-password"></label><label class="field">New password (at least 10 characters)<input type="password" name="pw" required minlength="10" autocomplete="new-password"></label><label class="field">New password again<input type="password" name="pw2" required autocomplete="new-password"></label><p class="mute">You stay signed in here. Anywhere else you are signed in is signed out.</p><p class="err" id="pwerr"></p><button class="btn p">Change password</button></form></div>
-    <div class="card"><div class="row between"><h2>Time away</h2><button class="btn" data-act="addAway">Add dates</button></div>${away.map(a => `<div class="row between comment"><span>${esc(a.from_day)} to ${esc(a.to_day)}${a.note ? ' · <span class="mute">' + esc(a.note) + '</span>' : ''}</span><button class="x" data-act="dropAway" data-v="${a.id}">Remove</button></div>`).join('') || '<p class="mute">No time away planned. Add your dates so nothing is assigned to you while you are gone.</p>'}</div>
+    <div class="card"><div class="row between"><h2>Time away</h2><button class="btn" data-act="addAway">Add dates</button></div>${away.map(a => `<div class="row between comment"><span>${dmy(a.from_day)} to ${dmy(a.to_day)}${a.note ? ' · <span class="mute">' + esc(a.note) + '</span>' : ''}</span><button class="x" data-act="dropAway" data-v="${a.id}">Remove</button></div>`).join('') || '<p class="mute">No time away planned. Add your dates so nothing is assigned to you while you are gone.</p>'}</div>
     <div class="card"><h2>Sign out</h2><p class="mute">Sign out here, or everywhere at once if you left the dashboard open on another computer or phone.</p><div class="row"><button class="btn" data-act="signout">Sign out on this device</button><button class="btn d" data-act="signoutAll">Sign out everywhere</button></div></div>`;
 };
 document.addEventListener('submit', async e => {
@@ -1020,11 +1108,12 @@ V.help = () => {
   return head('Help', 'How the dashboard works. Use the buttons below to jump to the part you need.') +
     card('Start here', step(['Click your name at the bottom of the menu and <b>choose your own password</b>.', 'On the same page, turn on <b>two-step sign-in</b>. It takes a minute and keeps your account safe.', 'Put yourself on the team map with <b>Put me on the map</b>.', 'Open <b>My work</b>: everything waiting for you is there.', 'The bell at the top right shows what is new for you.'])) +
     card('Finding your way', `<table class="kv"><tr><th>The menu</th><td>Pages are in groups: Work, Texts, Explore, Team and Reports. Click a group name to fold it away. You only see the pages your role needs.</td></tr><tr><th>On your phone</th><td>Open <b>Your account</b> (your name at the bottom of the menu). <b>Use it like an app</b> puts the dashboard on your home screen, and <b>On this device</b> sends your notifications to the phone, even when the dashboard is closed.</td></tr><tr><th>Search</th><td>The box at the top of every page looks in the English texts, the translations, comments and tickets. Press <kbd>/</kbd> to jump to it.</td></tr><tr><th>Notifications</th><td>The bell at the top right. It only shows what concerns your roles and languages.</td></tr><tr><th>Your account</th><td>Click your name at the bottom of the menu: password, two-step sign-in, your place on the map and your time away.</td></tr><tr><th>Long pages</th><td>A row of buttons under the title jumps to each part of the page.</td></tr></table>`) +
-    (can('translate') || all ? card('Translating', step(['Open <b>Translate</b>. Texts assigned to you, and texts whose English changed, come first.', 'Translate section by section. Each section saves by itself when you leave it, and your typing is kept even if the connection drops.', 'Read the yellow notes under a section: agreed glossary words, missing numbers, a Bible quote, or the same sentence translated differently elsewhere.', 'A sentence that was already translated in another text is filled in for you. Check it and keep it or change it.', 'Already have a translation in Word? Use <b>Paste an earlier translation</b> and it goes into the right sections.', 'When every section is done, press <b>Send to proofreading</b>. It tells you if a section is still empty.']) + `<p class="mute">Useful buttons on a text: <b>Compare with</b> shows another finished language beside the English. <b>Reading view</b> shows the whole text as running prose. <b>Earlier versions</b> shows what changed and lets you put an older version back.</p>`, vid('translate', 'how to translate')) : '') +
+    (can('translate') || all ? card('Translating', step(['Open <b>Translate</b>. Texts assigned to you, and texts whose English changed, come first.', 'Press <b>I\'ll take this one</b> on a text nobody has. Then it is yours and nobody else can type in it. <b>Give it back</b> on the text lets someone else take it.', 'Translate section by section. Each section saves by itself when you leave it, and your typing is kept even if the connection drops.', 'Read the yellow notes under a section: agreed glossary words, missing numbers, a Bible quote, or the same sentence translated differently elsewhere.', 'A sentence that was already translated in another text is filled in for you. Check it and keep it or change it.', 'Already have a translation in Word? Use <b>Paste an earlier translation</b> and it goes into the right sections.', 'When every section is done, press <b>Send to proofreading</b>. It tells you if a section is still empty.']) + `<p class="mute">Useful buttons on a text: <b>Compare with</b> shows another finished language beside the English. <b>Reading view</b> shows the whole text as running prose. <b>Earlier versions</b> shows what changed and lets you put an older version back.</p>`, vid('translate', 'how to translate')) : '') +
     (can('proofread') || all ? card('Proofreading', step(['Open <b>Proofread</b>. Every text gets two proofreads and two website checks, each by a different person. You never check your own translation.', 'Use <b>Comment on this section</b> to point at one sentence. You can change the wording there as a suggestion: the translator sees what changed and accepts it with one click.', 'Write <b>@Name</b> in a comment to notify someone.', 'Press <b>Approve</b> if it is good. If the language has a checklist, you tick each line first.', 'Press <b>Ask for changes</b> to send it back. Your open comments go with it.']), vid('proofread', 'how to proofread')) : '') +
     (can('assign') || all ? card('Leading a language', step(['<b>Sets of texts</b>: texts go out in sets. <b>Assign the whole set</b> gives every text in it to one person with one due date.', '<b>Translator pack</b> on a set downloads a Word file with instructions, the glossary and the texts, ready to send to a new translator.', 'On any text, open <b>Notes for your language</b> to write a style guide and the checklist proofreaders confirm before approving.', 'Someone who is away shows as "away" when you assign. People add their dates on their account page.', '<b>Share to read</b> on a text makes a link for someone outside the team, such as a pastor, to read it for 30 days.'])) : '') +
-    (can('accounts') || can('publish') || all ? card('Running the project', `<table class="kv"><tr><th>New people</th><td><b>People and roles</b>, then <b>Create account</b>. Choose their first set and you get a welcome message to send them.</td></tr><tr><th>Publishing</th><td><b>Publish</b> lists texts that passed all four checks. <b>Take off the website</b> on a text removes it again without losing it.</td></tr><tr><th>The spreadsheet</th><td>The database spreadsheet stays the master copy. <b>Sheet check</b> lists what to fix in it, with the cell, and every English change made here that still needs copying into it.</td></tr><tr><th>Meetings</th><td><b>Meeting page</b> gathers what is stuck, what is late, open tickets and who is away since the last meeting.</td></tr><tr><th>Reports</th><td>The board report, credits for the website and an update for supporters are ready to copy. <b>Overview</b> shows when each language finishes at the current pace.</td></tr></table>`, vid('tour', 'the full tour')) : '') +
-    card('Exploring the texts', `<table class="kv"><tr><th>Timeline</th><td>Every dated source text from the earliest to the Qur'an, by tradition. Filter by topic.</td></tr><tr><th>Connections</th><td>Pick a passage of the Qur'an and see every earlier text behind it, and which other passages each source feeds.</td></tr><tr><th>Motif tracker</th><td>Follow a motif from text to text, and mark where it is missing.</td></tr><tr><th>Our team</th><td>The world map with a star for everyone on the team.</td></tr></table>`) +
+    (can('accounts') || can('publish') || all ? card('Running the project', `<table class="kv"><tr><th>New people</th><td><b>People and roles</b>, then <b>Create account</b>. Choose their first set and you get a welcome message to copy and send them yourself.</td></tr><tr><th>Someone leaves</th><td><b>Remove access</b> on the same page signs them out and closes the dashboard to them. Their work and name stay.</td></tr><tr><th>Publishing</th><td><b>Publish</b> lists texts that passed all four checks. <b>Take off the website</b> on a text removes it again without losing it.</td></tr><tr><th>The spreadsheet</th><td>The database spreadsheet stays the master copy. <b>Sheet check</b> lists what to fix in it, with the cell, and every English change made here that still needs copying into it.</td></tr><tr><th>Something broke</th><td>If a page breaks for someone, admins get a notification and the details are in the <b>Activity log</b>.</td></tr><tr><th>Meetings</th><td><b>Meeting summary</b> gathers what is stuck, what is late, open tickets and who is away since the last meeting.</td></tr><tr><th>Reports</th><td>The board report, credits for the website and an update for supporters are ready to copy. <b>Overview</b> shows when each language finishes at the current pace.</td></tr></table>`, vid('tour', 'the full tour')) : '') +
+    card('Exploring the texts', `<table class="kv"><tr><th>Timeline</th><td>Every dated source text from the earliest to the Qur'an, by tradition. Filter by topic.</td></tr><tr><th>Connections</th><td>Pick a passage of the Qur'an and see every earlier text behind it, and which other passages each source feeds.</td></tr><tr><th>Motif tracker</th><td>Follow a motif from text to text, and mark where it is missing.</td></tr><tr><th>Team map</th><td>The world map with a star for everyone on the team.</td></tr></table>`) +
+    card('Meetings and news', step(['Open <b>Team and meetings</b> and <b>drag over the boxes when you are usually free</b>. On a phone, tap a box, or hold and then drag. Each box is half an hour.', 'When an organiser asks about certain dates, answer the same way.', 'Press <b>Available</b> or <b>Unavailable</b> on a meeting. <b>Join</b> opens the call, and <b>Add to calendar</b> puts it in your own calendar.', 'You are told about a new, moved or cancelled meeting, and reminded a day and an hour before.'])) +
     card('Keyboard shortcuts', `<table class="kv"><tr><th><kbd>/</kbd></th><td>Jump to the search box</td></tr><tr><th><kbd>Ctrl</kbd> <kbd>Enter</kbd></th><td>Next section while translating (<kbd>Shift</kbd> goes back)</td></tr><tr><th><kbd>Ctrl</kbd> <kbd>S</kbd></th><td>Save the draft</td></tr><tr><th><kbd>Tab</kbd></th><td>On a new page, the first press offers "Skip to the page"</td></tr></table>`) +
     card('Questions people ask', qa([
       ['I forgot my password.', 'Ask Mary or another admin. They set a new one for you under People and roles, and you choose your own again after signing in.'],
@@ -1037,7 +1126,7 @@ V.help = () => {
     card('Something not working?', `<p>Open a ticket under <b>Tickets</b>, or from the text you are on with <b>Open a ticket</b>. Say what you did and what you expected.</p>${can('languages') ? '<button class="btn" data-act="helpLinks">Set the video links</button>' : ''}`);
 };
 
-V.notes = () => (D.myRoles.length ? '' : '<div class="note"><b>You don\'t have access yet.</b> Ask Mary or Abd to give you a role.</div>') +
+V.notes = () => (D.myRoles.length ? '' : '<div class="note"><b>You don\'t have access yet.</b> Ask Mary, Abd or Sharu to give you a role.</div>') +
   head('Notifications', 'Only what concerns your roles and languages.') +
   `<div class="row" style="margin-bottom:14px"><button class="btn" data-act="readAll">Mark all as read</button></div><div class="card">${D.notes.map(n => `<div class="row between comment"><span>${n.read ? '' : '<span class="pill s-outdated">New</span> '}${esc(n.body)} <span class="mute">${new Date(n.created_at).toLocaleString()}</span></span>${n.link ? `<button class="btn" data-act="note" data-v="${n.id}">Open</button>` : ''}</div>`).join('') || 'No notifications yet.'}</div>`;
 
@@ -1050,7 +1139,7 @@ function login(msg, email = '') {
     <label class="field">Password<span class="pw"><input type="password" name="password" required autocomplete="current-password" ${email ? 'autofocus' : ''}><button type="button" class="eye" data-act="peek" aria-label="Show password" aria-pressed="false">${icon('eye')}</button></span></label>
     <p class="err" role="alert">${msg ? esc(msg) : ''}</p>
     <button class="btn p wide">Sign in</button>
-    <p class="mute help">Accounts are made by Mary or Abd. Forgot your password? Ask one of them to set a new one.</p></form></section></div>`;
+    <p class="mute help">Accounts are made by the project's admins. Forgot your password? Ask Mary, Abd or Sharu to set a new one.</p></form></section></div>`;
   $('#loginForm').onsubmit = async e => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector('.wide');
@@ -1081,14 +1170,25 @@ let turn = 0;   // goes up with every page the person opens, so a slower live re
 // Only the newest call draws: signing in, a click and a link can each start one, and an older, slower one
 // must not draw over the page the person is already using.
 // The menu, in groups. A page not named here lands in the last group, so a new page is never lost.
+const SHUT = { Explore: true, Reports: true };   // folded until someone opens them
 const GROUPS = [['', ['overview', 'mine']], ['Work', ['sets', 'translate', 'proofread', 'publish', 'tickets']],
   ['Texts', ['tracker', 'texts', 'wording', 'manuscripts', 'bibles', 'sheets', 'sheet']], ['Explore', ['timeline', 'links', 'motifs']],
   ['Team', ['map', 'team', 'brief', 'people']], ['Reports', ['reports', 'log']]];
-async function go() {
-  const mine = ++turn;
+// After a page opened from data already loaded, look for anything newer and redraw only if there is.
+let behind;
+async function checkBehind() {
   try {
-    const d = await load();
+    const at = Date.now(), next = await load(); if (!next || !D || next.need2) return;
+    const same = Object.keys(next).every(k => JSON.stringify(next[k]) === JSON.stringify(D[k]));
+    if (same) loadedAt = at; else soon(0);
+  } catch { }   // the page they have stays
+}
+async function go(e) {
+  const mine = ++turn, reuse = e?.type === 'hashchange' && D && live?.state === 'joined' && Date.now() - loadedAt < 30000;
+  try {
+    const at = Date.now(), d = reuse ? D : await load();
     if (mine !== turn) return;
+    if (!reuse) loadedAt = at;
     D = d;
     if (!D) return login();
     if (D.need2) { const f = D.need2; D = null; return code2(f); }
@@ -1100,13 +1200,18 @@ async function go() {
     }
     const html = page === 'text' ? await V.text(+a, b) : page === 'ticket' ? await V.ticket(+a) : await V[page]();
     if (mine === turn) shell(html);
+    if (reuse) { clearTimeout(behind); behind = setTimeout(checkBehind, 400); }
   } catch (e) {
     if (mine !== turn) return;
-    console.error(e);
+    console.error(e); report(e);
     $('#root').innerHTML = navigator.onLine ? `<div class="login card"><h1>Something went wrong</h1><p class="err">${esc(e.message)}</p><a class="btn" href="">Try again</a></div>` : `<div class="login card"><h1>You are offline</h1><p>The dashboard needs a connection to load your work. Anything you were typing is kept in this browser.</p><a class="btn" href="">Try again</a></div>`;
   }
 }
 window.addEventListener('hashchange', go);
+// A page that breaks for someone is written down for the admins (Activity log). Lost connections are not errors.
+const report = e => { const m = String(e?.stack || e?.message || e); if (D?.uid && navigator.onLine && !/Failed to fetch|NetworkError|Load failed|ResizeObserver/.test(m)) sb.rpc('report_error', { page: location.hash.slice(1) || 'start', message: m }).then(() => { }, () => { }); };
+window.addEventListener('error', e => { if (e.filename?.startsWith(location.origin)) report(e.error || e.message); });
+window.addEventListener('unhandledrejection', e => report(e.reason));
 
 // ---------- live updates ----------
 // When someone else changes something, the open page is redrawn in place. Never while the person is typing,
@@ -1114,7 +1219,7 @@ window.addEventListener('hashchange', go);
 // ponytail: every change reloads the page's data; fine for a team this size, load single rows if it grows past ~50 people online
 let live = null, online = [], timer;
 const LIVE = ['jobs', 'activity', 'notifications', 'tickets', 'ticket_comments', 'job_comments', 'announcements', 'meetings', 'meeting_replies', 'text_sets', 'date_polls', 'poll_answers'];
-const busy = () => $('dialog[open], .app.open, .sugg') || document.activeElement?.matches('main input, main textarea, main select, header input') ||
+const busy = () => paint || saving || $('dialog[open], .app.open, .sugg') || document.activeElement?.matches('main input, main textarea, main select, header input') ||
   [...document.querySelectorAll('main textarea, main input[type=text]')].some(t => t.value !== t.defaultValue);
 const soon = (ms = 700) => { clearTimeout(timer); timer = setTimeout(refresh, ms); };
 async function refresh() {
@@ -1142,16 +1247,19 @@ function paintOnline() {
   const who = online.filter(id => id !== D.uid && D.person[id]);
   box.innerHTML = who.length ? `<span class="mute">Online now</span>${who.slice(0, 6).map(id => avatar(id, '', `title="${esc(pname(id))}" aria-label="${esc(pname(id))}"`)).join('')}${who.length > 6 ? `<span class="mute">+${who.length - 6}</span>` : ''}` : '';
 }
+let tzSent = false;
 async function goLive() {
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (!tzSent && tz && D.me.device_tz !== tz) { tzSent = true; sb.rpc('set_device_tz', { zone: tz }).then(() => { }, () => { }); }   // so notifications can say the time where they are
   if (live || !D.myRoles.length) return;
   const ch = live = sb.channel('team', { config: { private: true, presence: { key: D.uid } } });
   await sb.realtime.setAuth();
-  for (const table of LIVE) ch.on('postgres_changes', { event: '*', schema: 'public', table }, () => soon());
+  for (const table of LIVE) ch.on('postgres_changes', { event: '*', schema: 'public', table }, () => { loadedAt = 0; soon(); });
   let before = false;
   ch.on('presence', { event: 'sync' }, () => { online = Object.keys(ch.presenceState()); paintOnline(); })
     .subscribe(s => { if (s !== 'SUBSCRIBED') return; ch.track({}); if (before) soon(); before = true; });   // after a lost connection, catch up
 }
-function stopLive() { clearTimeout(timer); if (live) sb.removeChannel(live); live = null; online = []; }
+function stopLive() { clearTimeout(timer); clearTimeout(behind); loadedAt = 0; if (live) sb.removeChannel(live); live = null; online = []; }
 
 sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_IN' && !D) go(); if (ev === 'SIGNED_OUT') { stopLive(); login(); } });
 
@@ -1168,11 +1276,14 @@ function form(title, fields, btn, fn) {
   const d = $('#dlg');
   d.innerHTML = `<form method="dialog"><h2>${title}</h2>${fields}<p class="err" id="ferr"></p><div class="row"><button class="btn p" value="ok">${btn}</button><button class="btn" value="no" formnovalidate>Cancel</button></div></form>`;
   const f = d.querySelector('form');
+  let sending = false;
   f.onsubmit = async e => {
     if (e.submitter?.value !== 'ok') return;
     e.preventDefault();
-    const fd = new FormData(f);
+    if (sending) return;
+    const fd = new FormData(f), ok = e.submitter; sending = ok.disabled = true;
     try { await fn(Object.fromEntries(fd), fd); d.close(); go(); } catch (err) { $('#ferr').textContent = err.message; }
+    finally { sending = ok.disabled = false; }
   };
   d.showModal();
 }
@@ -1250,7 +1361,7 @@ const ACT = {
     if (d.pack) {
       const g = (await q(sb.from('sheets').select('cols,rows').ilike('name', 'glossary').limit(1)))[0], set = D.sets.find(x => x.id === +d.s), col = n => g ? g.cols.findIndex(c => String(c).trim().toLowerCase() === n) : -1, en = col('english'), tc = col(L.name.toLowerCase());
       const terms = en < 0 || tc < 0 ? [] : g.rows.filter(r => String(r[en] ?? '').trim() && String(r[tc] ?? '').trim()), list = t => t.split('\n').filter(x => x.trim()).map(x => wp('•  ' + x.trim())).join('');
-      parts.unshift(wp(name, { h: 1 }) + wp(`Translator pack · ${ln} · ${ids.length} texts${set?.due ? ' · due ' + set.due : ''}`, { b: true }) + wp('How to work', { h: 2 }) +
+      parts.unshift(wp(name, { h: 1 }) + wp(`Translator pack · ${ln} · ${ids.length} texts${set?.due ? ' · due ' + dmy(set.due) : ''}`, { b: true }) + wp('How to work', { h: 2 }) +
         ['Translate sentence by sentence into the ' + ln + ' column. Keep one sentence per row.', 'Keep brackets, numbers and Bible references exactly as in the English.', 'Use the agreed words from the glossary below.', 'Write questions in the Notes column.', 'When you are done, paste each text into the dashboard with "Paste an earlier translation", or send this file back.'].map((x, i) => wp(`${i + 1}.  ${x}`)).join('') +
         (L.notes ? wp('Notes for ' + ln, { h: 2 }) + list(L.notes) : '') + (L.checklist ? wp('What the proofreaders will check', { h: 2 }) + list(L.checklist) : '') +
         (terms.length ? wp('Glossary', { h: 2 }) + wt([['English', ln], ...terms.map(r => [r[en], r[tc]])], [2500, 2500], rtl ? 1 : -1) : ''));
@@ -1376,7 +1487,7 @@ const ACT = {
   async share(d) {
     let s = (await q(sb.from('shares').select('token,expires_at').eq('job_id', +d.v).gt('expires_at', new Date().toISOString()).limit(1)))[0];
     if (!s) s = await q(sb.from('shares').insert({ job_id: +d.v }).select('token,expires_at').single());
-    form('A link to read this text', `<p class="mute">Anyone with this link can read this one text beside its translation, without an account, and nothing else. It stops working on ${new Date(s.expires_at).toLocaleDateString()}.</p><label class="field">Link<input type="text" name="url" readonly value="${esc(new URL('read.html#' + s.token, location.href).href)}"></label><button type="button" class="btn d" data-act="unshare" data-v="${s.token}">Stop sharing now</button>`, 'Copy link', async f => { await navigator.clipboard.writeText(f.url); toast('Link copied'); });
+    form('A link to read this text', `<p class="mute">Anyone with this link can read this one text beside its translation, without an account, and nothing else. It stops working on ${new Date(s.expires_at).toLocaleDateString('en-GB', DMY)}.</p><label class="field">Link<input type="text" name="url" readonly value="${esc(new URL('read.html#' + s.token, location.href).href)}"></label><button type="button" class="btn d" data-act="unshare" data-v="${s.token}">Stop sharing now</button>`, 'Copy link', async f => { await navigator.clipboard.writeText(f.url); toast('Link copied'); });
     return false;
   },
   async unshare(d) { await q(sb.from('shares').delete().eq('token', d.v)); $('#dlg').close(); toast('That link no longer works'); return false; },
@@ -1386,7 +1497,7 @@ const ACT = {
   assignSet(d) {
     const texts = D.setItems.filter(i => i.set_id === +d.v).map(i => i.text_id).filter(id => D.segCount[id]), people = D.profiles.filter(p => D.userLangs.some(x => x.user_id === p.id && x.lang === d.l && x.level === 'main'));
     if (!texts.length) return toast('This set has no texts with English yet', true), false;
-    form(`Assign all ${texts.length} texts in ${esc(langName(d.l))}`, `<label class="field">Person<select name="who" required><option value="">Choose</option>${people.map(p => { const a = D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}">${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + esc(a.from_day) : 'until ' + esc(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due<input type="date" name="due"></label><p class="mute">Texts already being checked or finished keep going as they are; they are only given the new person and date.</p>`, 'Assign', async f => {
+    form(`Assign all ${texts.length} texts in ${esc(langName(d.l))}`, `<label class="field">Person<select name="who" required><option value="">Choose</option>${people.map(p => { const a = D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}">${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + dmy(a.from_day) : 'until ' + dmy(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due<input type="date" name="due"></label><p class="mute">Texts already being checked or finished keep going as they are; they are only given the new person and date.</p>`, 'Assign', async f => {
       for (const id of texts) {
         let j = jobOf(id, d.l).id;
         if (!j) j = (await q(sb.from('jobs').insert({ text_id: id, lang: d.l }).select('id').single())).id;
@@ -1399,7 +1510,7 @@ const ACT = {
   async publish(d) { await q(sb.rpc('publish_job', { job: +d.v })); toast('Published'); },
   assign(d) {
     const j = jobOf(+d.v, d.l), people = D.profiles.filter(p => D.userLangs.some(x => x.user_id === p.id && x.lang === d.l && x.level === 'main'));
-    form('Assign', `<label class="field">Person<select name="who"><option value="">Nobody</option>${people.map(p => { const a = awayOn(p.id, today()) || D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}" ${p.id === j.assignee ? 'selected' : ''}>${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + esc(a.from_day) : 'until ' + esc(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due<input type="date" name="due" value="${esc(j.due || '')}"></label>`, 'Save', async f => {
+    form('Assign', `<label class="field">Person<select name="who"><option value="">Nobody</option>${people.map(p => { const a = awayOn(p.id, today()) || D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}" ${p.id === j.assignee ? 'selected' : ''}>${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + dmy(a.from_day) : 'until ' + dmy(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due<input type="date" name="due" value="${esc(j.due || '')}"></label>`, 'Save', async f => {
       let id = j.id;
       if (!id) id = (await q(sb.from('jobs').insert({ text_id: +d.v, lang: d.l }).select('id').single())).id;
       await q(sb.rpc('assign_job', { job: id, who: f.who || null, due_on: f.due || null }));
@@ -1423,7 +1534,7 @@ const ACT = {
   },
   addText() {
     const trads = [...new Set(D.texts.map(t => t.tradition))];
-    form('Add text', `<label class="field">Focus point<select name="fp">${fpOptions()}</select></label><label class="field">Tradition<select name="tradition">${trads.map(t => `<option>${esc(t)}</option>`).join('')}</select></label>${F('title', 'Title', '', 'e.g. Targum Sheni to Esther 1:2')}<label class="field">English source text<textarea name="body" required></textarea></label>`, 'Add text', async f => {
+    form('Add text', `<div class="note"><b>This does not reach the website yet.</b> The website still reads the English from the Excel sheet, so add new texts there too.</div><label class="field">Focus point<select name="fp">${fpOptions()}</select></label><label class="field">Tradition<select name="tradition">${trads.map(t => `<option>${esc(t)}</option>`).join('')}</select></label>${F('title', 'Title', '', 'e.g. Targum Sheni to Esther 1:2')}<label class="field">English source text<textarea name="body" required></textarea></label>`, 'Add text', async f => {
       const t = await q(sb.from('texts').insert({ tradition: f.tradition, title: f.title }).select('id').single());
       await q(sb.from('segments').insert(segment(f.body).map((body, i) => ({ text_id: t.id, n: i + 1, body }))));
       await q(sb.from('focus_point_texts').insert({ focus_point_id: +f.fp, text_id: t.id, position: 9999 }));
@@ -1438,15 +1549,16 @@ const ACT = {
     }); return false;
   },
   editRefs(d) {
-    q(sb.from('texts').select('refs').eq('id', +d.v).single()).then(({ refs }) => {
+    q(sb.from('texts').select('refs,source_key').eq('id', +d.v).single()).then(({ refs, source_key }) => {
       const rows = [...refs, ...[{ system: 'Old' }, { system: 'New' }, { system: 'Third' }].slice(refs.length)], t = D.text[+d.v];
-      form('Date and references', `<div class="row"><label class="field">Presumed composition date<input type="text" name="cl" value="${esc(t.composed_label || '')}" placeholder="e.g. ca. 4th to 5th century AD"></label>
+      const own = source_key == null, trads = [...new Set(D.texts.map(x => x.tradition))];   // the spreadsheet decides the title of its own texts
+      form('Date and references', (own ? F('title', 'Title', t.title) + `<label class="field">Tradition<select name="tradition">${trads.map(x => `<option ${x === t.tradition ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></label>` : '') + `<div class="row"><label class="field">Presumed composition date<input type="text" name="cl" value="${esc(t.composed_label || '')}" placeholder="e.g. ca. 4th to 5th century AD"></label>
         <label class="field">Year for timelines (minus for BC)<input type="number" name="cy" value="${t.composed_year ?? ''}" placeholder="e.g. 400"></label></div>
         <p class="mute">The same passage under each referencing system. Leave a reference empty to remove it.</p>` +
         rows.map((r, i) => `<div class="row"><label class="field">System<input type="text" name="s${i}" value="${esc(r.system)}"></label><label class="field">Reference<input type="text" name="r${i}" value="${esc(r.ref || '')}" placeholder="e.g. 1.155"></label></div>`).join(''), 'Save', async f => {
         const next = rows.map((_, i) => ({ system: f['s' + i].trim(), ref: f['r' + i].trim() })).filter(r => r.ref);
         if (next.some(r => !r.system)) throw Error('Give every reference the name of its system.');
-        await q(sb.from('texts').update({ refs: next, composed_label: f.cl.trim(), composed_year: f.cy === '' ? null : Math.round(+f.cy) }).eq('id', +d.v)); toast('Saved');
+        await q(sb.from('texts').update({ ...(own ? { title: f.title.trim(), tradition: f.tradition } : {}), refs: next, composed_label: f.cl.trim(), composed_year: f.cy === '' ? null : Math.round(+f.cy) }).eq('id', +d.v)); toast('Saved');
       });
     }).catch(e => toast(e.message, true));
     return false;
@@ -1545,7 +1657,7 @@ const ACT = {
       <label class="field">Waiting for (if it is waiting)<input type="text" name="waiting_on" value="${esc(s.waiting_on || '')}" placeholder="e.g. finding the Arabic manuscript"></label><label class="field">Due<input type="date" name="due" value="${esc(s.due || '')}"></label>`, 'Save', async f => {
       const row = { name: f.name, status: f.status, waiting_on: f.waiting_on, due: f.due || null };
       if (s.id) await q(sb.from('text_sets').update(row).eq('id', s.id)); else await q(sb.from('text_sets').insert(row));
-      if (f.status === 'sent' && s.status !== 'sent') await q(sb.from('announcements').insert({ body: `New set of texts sent out: "${f.name}". Find it under Translate.` }));
+      if (f.status === 'sent' && s.status !== 'sent') await q(sb.from('announcements').insert({ body: `New set of texts sent out: "${f.name}". Find it under Translate.`, roles: ['translator'] }));
       toast('Set saved');
     }); return false;
   },
@@ -1576,39 +1688,60 @@ const ACT = {
       toast('Saved');
     }); return false;
   },
-  async avail(d) {
-    const x = +d.v, has = D.avail.some(a => a.user_id === D.uid && a.slot === x);
-    if (has) await q(sb.from('availability').delete().eq('user_id', D.uid).eq('slot', x)); else await q(sb.from('availability').insert({ slot: x }));
+  claim(d) { return q(sb.rpc('claim_job', { t: +d.v, l: d.l })).then(() => toast('It is yours')); },
+  async release(d) { if (!confirm('Give this text back, so someone else can take it? What you saved stays.')) return false; await q(sb.rpc('release_job', { t: +d.v, l: d.l })); toast('Given back'); },
+  async dropText(d) { if (!confirm(`Delete "${D.text[+d.v]?.title}"?`)) return false; await q(sb.rpc('delete_text', { t: +d.v })); toast('Deleted'); location.hash = 'texts'; return false; },
+  async dropSet(d) { if (!confirm(`Delete the set "${D.sets.find(x => x.id === +d.v)?.name}"? The texts and translations in it stay.`)) return false; await q(sb.from('text_sets').delete().eq('id', +d.v)); toast('Set deleted'); },
+  async removeAccess(d) { if (!confirm(`Remove ${pname(d.v)}'s access? They are signed out and can no longer see anything. Their work and name stay. To let them back in, give them a role again under Edit.`)) return false; await q(sb.rpc('remove_access', { person: d.v })); toast('Access removed'); },
+  toCal(d) { const m = D.meets.find(x => x.id === +d.v), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([icsText(m)], { type: 'text/calendar' })); a.download = 'meeting.ics'; a.click(); return false; },
+  announce(d) {
+    const a = D.ann?.find(x => x.id === +d.v);
+    form(a ? 'Edit announcement' : 'Post announcement', `<label class="field">Message<textarea name="body" required style="min-height:110px">${esc(a?.body || '')}</textarea></label>${a ? '<p class="mute">Nobody is notified again.</p>' : ''}` + audience(a), a ? 'Save' : 'Post', async (f, fd) => {
+      const row = { body: f.body, ...readAudience(fd) };
+      if (a) await q(sb.from('announcements').update(row).eq('id', a.id)); else await q(sb.from('announcements').insert(row));
+      toast(a ? 'Saved' : 'Posted');
+    }); paintAudience(); return false;
   },
-  announce() { form('Post announcement', '<label class="field">Message<textarea name="body" required style="min-height:110px"></textarea></label>' + audience(), 'Post', async (f, fd) => { await q(sb.from('announcements').insert({ body: f.body, ...readAudience(fd) })); toast('Posted'); }); paintAudience(); return false; },
-  async pollPick(d) {
-    const x = +d.l, mine = D.pollAnswers.find(a => a.poll_id === +d.v && a.user_id === D.uid && Date.parse(a.slot) === x);
-    if (mine) await q(sb.from('poll_answers').delete().eq('poll_id', +d.v).eq('user_id', D.uid).eq('slot', mine.slot)); else await q(sb.from('poll_answers').insert({ poll_id: +d.v, slot: new Date(x).toISOString() }));
-  },
+  async dropAnn(d) { if (!confirm('Remove this announcement for everyone?')) return false; await q(sb.from('announcements').delete().eq('id', +d.v)); toast('Removed'); },
   askDates() {
     const z = myZone(), now = inZone(new Date(), z).slice(0, 10), monday = Date.parse(now) - (new Date(now).getUTCDay() + 6) % 7 * 864e5;
     // ponytail: six months ahead covers planning a meeting; raise the number if anyone needs further
     const days = Array.from({ length: 182 }, (_, i) => new Date(monday + i * 864e5).toISOString().slice(0, 10));
     const hour = (n, l, v) => `<label class="field">${l}<select name="${n}">${Array.from({ length: 25 }, (_, h) => `<option value="${h}" ${h === v ? 'selected' : ''}>${h === 24 ? 'midnight' : hourName(h + ':00')}</option>`).join('')}</select></label>`;
     form('Ask about dates', F('title', 'What is it for?', 'Team meeting') + `<p><b>Which dates?</b></p><div class="cal">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<span class="mute">${d}</span>`).join('')}${days.map(d => `<label><input type="checkbox" name="days" value="${d}" ${d < now ? 'disabled' : ''} aria-label="${dayName(d)}"><span>${dayName(d).split(' ').slice(1).join(' ')}</span></label>`).join('')}</div>
-      <div class="row">${hour('from', 'From (your time)', 9)}${hour('to', 'Until', 21)}</div><p class="mute">Each person gets a notification and sees these hours in their own time.</p>${audience()}`, 'Ask', async (f, fd) => {
+      <div class="row">${hour('from', 'From (your time)', 9)}${hour('to', 'Until', 21)}<label class="field">Boxes of<select name="step"><option value="60">1 hour</option><option value="30">30 minutes</option></select></label></div><p class="mute">Each person gets a notification and sees these hours in their own time.</p>${audience()}`, 'Ask', async (f, fd) => {
       const picked = fd.getAll('days'), slots = [];
       if (!picked.length) throw Error('Choose at least one date');
       if (+f.to <= +f.from) throw Error('"Until" has to be later than "From"');
-      for (const d of picked) for (let h = +f.from; h < +f.to; h++) { const t = fromZone(`${d}T${String(h).padStart(2, '0')}:00`, z); if (t > new Date()) slots.push(t.toISOString()); }
+      for (const d of picked) for (let h = +f.from * 60; h < +f.to * 60; h += +f.step) { const t = fromZone(`${d}T${String(Math.floor(h / 60)).padStart(2, '0')}:${String(h % 60).padStart(2, '0')}`, z); if (t > new Date()) slots.push(t.toISOString()); }
       if (!slots.length) throw Error('Those hours have already passed');
-      if (slots.length > 400) throw Error('That is too many hours to choose from. Pick fewer dates or a shorter part of the day.');
+      if (slots.length > 800) throw Error('That is too many hours to choose from. Pick fewer dates or a shorter part of the day.');
       await q(sb.from('date_polls').insert({ title: f.title, slots: [...new Set(slots)], ...readAudience(fd) })); toast('Sent');
     }); paintAudience(); return false;
   },
   async dropPoll(d) { if (!confirm('Remove this poll and all its answers?')) return false; await q(sb.from('date_polls').delete().eq('id', +d.v)); toast('Removed'); },
   meeting(d) {
-    const p = D.polls.find(x => x.id === +d.v);   // set when a poll's best time was chosen
-    form('Schedule meeting', F('title', 'Title', p?.title || 'Team meeting') + `<label class="field">Date and time (your time)<input type="datetime-local" name="when" value="${p ? inZone(new Date(+d.l), myZone()) : ''}" required></label>` + '<label class="field">Agenda<textarea name="agenda" style="min-height:90px"></textarea></label>' + audience(p), 'Schedule', async (f, fd) => {
-      await q(sb.from('meetings').insert({ title: f.title, starts_at: fromZone(f.when, myZone()).toISOString(), agenda: f.agenda, ...readAudience(fd) }));
+    const p = D.polls.find(x => x.id === +d.v), m = D.meets.find(x => x.id === +d.e), z = myZone();   // p: a poll's best time was chosen; m: an existing meeting
+    const when = m ? inZone(new Date(m.starts_at), z) : p ? inZone(new Date(+d.l), z) : '';
+    form(m ? 'Edit meeting' : 'Schedule meeting', F('title', 'Title', m?.title || p?.title || 'Team meeting') + `<label class="field">Date and time (your time)<input type="datetime-local" name="when" value="${when}" required></label>
+      <label class="field">Link to join (Zoom or similar)<input type="url" name="link" value="${esc(m?.link || '')}" placeholder="https://…"></label>
+      ${m ? '' : `<div class="row"><label class="field">Repeats<select name="every"><option value="0">Does not repeat</option><option value="1">Every week</option><option value="2">Every 2 weeks</option><option value="4">Every 4 weeks</option></select></label><label class="field">How many times<input type="number" name="times" min="2" max="26" value="6"></label></div>`}
+      <label class="field">Agenda<textarea name="agenda" style="min-height:90px">${esc(m?.agenda || '')}</textarea></label>${m ? `<label class="field">Notes from the meeting<textarea name="notes" style="min-height:90px">${esc(m.notes)}</textarea></label><p class="mute">People are only told if you change the time.${m.series ? ' This changes this date only, not the others.' : ''}</p>` : ''}` + audience(m || p), m ? 'Save' : 'Schedule', async (f, fd) => {
+      if (f.link && !/^https?:\/\//.test(f.link)) throw Error('The link has to start with https://');
+      const row = { title: f.title, agenda: f.agenda, link: f.link.trim(), ...readAudience(fd) };
+      if (m) { await q(sb.from('meetings').update({ ...row, notes: f.notes, ...(f.when !== when ? { starts_at: fromZone(f.when, z).toISOString() } : {}) }).eq('id', m.id)); return toast('Saved'); }
+      const every = +f.every, series = every ? crypto.randomUUID() : null, n = every ? Math.min(26, Math.max(2, +f.times || 2)) : 1;
+      // the same clock time on each date, also after the clocks change
+      await q(sb.from('meetings').insert(Array.from({ length: n }, (_, i) => ({ ...row, series, starts_at: fromZone(new Date(Date.parse(f.when + 'Z') + i * every * 6048e5).toISOString().slice(0, 16), z).toISOString() }))));
       if (p) await q(sb.from('date_polls').update({ closed: true }).eq('id', p.id));
       toast('Meeting scheduled, and the people it is for have been told');
     }); paintAudience(); return false;
+  },
+  dropMeeting(d) {
+    const m = D.meets.find(x => x.id === +d.v), later = m.series && D.meets.some(x => x.series === m.series && x.starts_at > m.starts_at);
+    form('Cancel meeting', `<p>"${esc(m.title)}", ${esc(new Date(m.starts_at).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))}. The people it is for are told.</p>${later ? '<label class="field">Which ones?<select name="which"><option value="one">Only this date</option><option value="on">This date and all later ones</option></select></label>' : ''}`, 'Cancel the meeting', async f => {
+      const del = sb.from('meetings').delete(); await q(f.which === 'on' ? del.eq('series', m.series).gte('starts_at', m.starts_at) : del.eq('id', m.id)); toast('Meeting cancelled');
+    }); return false;
   },
   person(d) {
     const u = D.person[d.v], R = can('roles');
@@ -1634,8 +1767,8 @@ const ACT = {
       const id = await q(sb.rpc('create_account', { email: f.email, password: f.password, name: f.name, roles: fd.getAll('roles'), langs: fd.getAll('langs'), maybe: fd.getAll('maybe') })), lang = fd.getAll('langs')[0], set = sets.find(x => x.id === +f.set);
       const texts = set && lang ? items.filter(i => i.set_id === set.id).map(i => i.text_id).filter(t => D.segCount[t]) : [];
       for (const t of texts) { let j = jobOf(t, lang).id; if (!j) j = (await q(sb.from('jobs').insert({ text_id: t, lang }).select('id').single())).id; await q(sb.rpc('assign_job', { job: j, who: id, due_on: f.due || null })); }
-      const msg = `Hi ${f.name}, welcome to the Intertextual Qur'an Project team! 🎉\n\nYour dashboard: ${location.href.split('#')[0]}\nEmail: ${f.email}\nPassword: ${f.password}\n\nWhen you sign in, please choose your own password under "Your account". The Help page shows how everything works in a few minutes.${texts.length ? `\n\nYour first texts are waiting for you under "My work": ${set.name} (${texts.length} texts${f.due ? ', due ' + f.due : ''}).` : ''}\n\nSo glad to have you with us!`;
-      setTimeout(() => form('Welcome message for ' + esc(f.name), `<p class="mute">Send this to them yourself. The password is not shown again.</p><label class="field">Message<textarea name="body" style="min-height:300px">${esc(msg)}</textarea></label>`, 'Copy', async g => { await navigator.clipboard.writeText(g.body); toast('Copied'); }), 400);
+      const msg = `Hi ${f.name}, welcome to the IQP Dashboard! 🎉\n\nLink: ${location.href.split('#')[0]}\nUsername: ${f.email}\nInitial password: ${f.password}\n\nWhen you sign in, please choose your own password under "Your account". The Help page shows how everything works in a few minutes.${texts.length ? `\n\nYour first texts are waiting for you under "My work": ${set.name} (${texts.length} texts${f.due ? ', due ' + dmy(f.due) : ''}).` : ''}\n\nSo glad to have you with us!`;
+      setTimeout(() => form('Welcome message for ' + esc(f.name), `<p class="mute">Copy it and send it to them yourself, for example on WhatsApp. The dashboard does not send it, and their @intertextualquran.com address is only for signing in, not an inbox. The password is not shown again.</p><label class="field">Message<textarea name="body" style="min-height:300px">${esc(msg)}</textarea></label>`, 'Copy', async g => { await navigator.clipboard.writeText(g.body); toast('Copied'); }), 400);
       toast('Account created for ' + f.email);
     }); return false;
   },
@@ -1730,7 +1863,7 @@ function tipShow(e) {
 }
 document.addEventListener('pointermove', tipShow); document.addEventListener('focusin', tipShow);
 document.addEventListener('focusout', () => tipBox.classList.remove('on')); addEventListener('hashchange', () => tipBox.classList.remove('on')); addEventListener('scroll', () => tipBox.classList.remove('on'), true);
-document.addEventListener('toggle', e => { const g = e.target; if (!g.classList?.contains('navgrp') || localStorage.getItem('iqp-mini') === '1') return; (ui.shut ||= {})[g.dataset.g] = !g.open; saveUi(); }, true);
+document.addEventListener('toggle', e => { const g = e.target; if (!g.classList?.contains('navgrp') || localStorage.getItem('iqp-mini') === '1') return; (ui.shut ||= { ...SHUT })[g.dataset.g] = !g.open; saveUi(); }, true);
 document.addEventListener('focusout', async e => {
   const t = e.target;
   if (!t.dataset?.seg || t.value === t.defaultValue || e.relatedTarget?.closest?.('[data-act=saveTr],[data-act=submitTr]')) return;

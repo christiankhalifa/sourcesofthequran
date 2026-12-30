@@ -34,11 +34,11 @@ const label = d => new Date(d + 'T00:00Z').toLocaleDateString('en-GB', { timeZon
 
     const bella = await open('bella', 'America/Sao_Paulo'), box = bella.locator('[data-poll]', { hasText: TAG });   // UTC-3: 1am in Baghdad is 7pm the evening before
     const eve = label(new Date(Date.parse(A) - 864e5).toISOString().slice(0, 10));
-    await box.locator(`button[aria-label^="${eve} 7pm:"]`).click(); await bella.waitForTimeout(1200);
+    await box.locator(`button[aria-label^="${eve} 7pm to 8pm:"]`).click(); await bella.waitForTimeout(1200);
     const saved = await q('select slot from poll_answers where poll_id = $1', [poll.id]);
     check(saved.length === 1 && +saved[0].slot === +poll.slots[0], 'someone in Brazil sees the same moment on the evening before');
     check(await bella.locator('[data-act=askDates], [data-act=dropPoll], [data-poll] [data-act=meeting]').count() === 0, 'translators can answer but not organise');
-    await box.locator(`button[aria-label^="${eve} 8pm:"]`).click(); await bella.waitForTimeout(1000); await box.locator(`button[aria-label^="${eve} 8pm:"]`).click(); await bella.waitForTimeout(1200);
+    await box.locator(`button[aria-label^="${eve} 8pm to 9pm:"]`).click(); await bella.waitForTimeout(1000); await box.locator(`button[aria-label^="${eve} 8pm to 9pm:"]`).click(); await bella.waitForTimeout(1200);
     check((await q('select 1 from poll_answers where poll_id = $1', [poll.id])).length === 1, 'clicking an hour again takes it off');
 
     const tr = await api('bella'), no = async (p, m) => { const r = await p; check(!!r.error || !r.data?.length, m); };
@@ -49,7 +49,7 @@ const label = d => new Date(d + 'T00:00Z').toLocaleDateString('en-GB', { timeZon
     await no((await api()).from('date_polls').select('*'), 'outsiders cannot see polls');
 
     await abd.reload(); const mine = abd.locator('[data-poll]', { hasText: TAG }); await mine.waitFor();
-    await mine.locator(`button[aria-label^="${label(A)} 1am:"]`).click(); await abd.waitForTimeout(1200);
+    await mine.locator(`button[aria-label^="${label(A)} 1am to 2am:"]`).click(); await abd.waitForTimeout(1200);
     check((await mine.innerText()).includes(`Best times: ${label(A)} 1am (2)`), 'the best time counts both people');
     if (process.env.SHOTS) { await mine.scrollIntoViewIfNeeded(); await abd.screenshot({ path: process.env.SHOTS + '/poll-page.png' });
       const ph = await open('bob', 'Asia/Kolkata', { width: 390, height: 844 }); await ph.locator('[data-poll]', { hasText: TAG }).scrollIntoViewIfNeeded(); await ph.screenshot({ path: process.env.SHOTS + '/poll-phone.png' });
