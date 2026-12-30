@@ -15,19 +15,19 @@ const BASE = 'http://127.0.0.1:8800/admin/', out = [], fail = [], check = (ok, m
     const p = await (await b.newContext({ timezoneId, serviceWorkers: 'block' })).newPage();
     await p.goto(BASE); await p.fill('[name=email]', who + '@intertextualquran.com'); await p.fill('[name=password]', 'iqp-local-only');
     await p.click('.wide'); await p.locator('nav[aria-label=Main]').waitFor({ state: 'attached' });
-    await p.goto(BASE + '#team'); await p.locator('table.av').waitFor(); return p;
+    await p.goto(BASE + '#team'); await p.locator('table.av:not(.poll)').waitFor(); return p;
   };
   try {
     // Monday 1:00 UTC is 6:30am in India and 9am in Singapore
     const india = await open('bella', 'Asia/Kolkata');
-    check(/My time \((Kolkata|Calcutta)\)/.test(await india.locator('#tz option:checked').innerText()) && (await india.locator('table.av tr:nth-child(2) th').innerText()) === '6:30am', 'the grid opens in your own time, and India\'s rows are on the half hour');
-    await india.locator('table.av button[aria-label^="Mon 6:30am:"]').click(); await india.waitForTimeout(1200);
+    check(/My time \((Kolkata|Calcutta)\)/.test(await india.locator('#tz option:checked').innerText()) && (await india.locator('table.av:not(.poll) tr:nth-child(2) th').innerText()) === '6:30am', 'the grid opens in your own time, and India\'s rows are on the half hour');
+    await india.locator('table.av:not(.poll) button[aria-label^="Mon 6:30am:"]').click(); await india.waitForTimeout(1200);
     check((await q('select slot from availability where user_id = $1', [ids.Bella])).map(r => r.slot).join() === '1', 'Monday 6:30am in India is stored as Monday 1:00 UTC');
     const sg = await open('bob', 'Asia/Singapore');
-    check(await sg.locator('table.av button[aria-label^="Mon 9am:"]').innerText() === '1', 'someone in Singapore sees that hour at Monday 9am');
-    await sg.locator('table.av button[aria-label^="Mon 9am:"]').click(); await sg.waitForTimeout(1200);
+    check(await sg.locator('table.av:not(.poll) button[aria-label^="Mon 9am:"]').innerText() === '1', 'someone in Singapore sees that hour at Monday 9am');
+    await sg.locator('table.av:not(.poll) button[aria-label^="Mon 9am:"]').click(); await sg.waitForTimeout(1200);
     check(/Mon 9am \(2 people\)/.test(await sg.locator('main').innerText()), 'both people count toward the same best time');
-    await sg.selectOption('#tz', 'America/Sao_Paulo'); await sg.locator('table.av').waitFor(); await sg.waitForTimeout(600);
+    await sg.selectOption('#tz', 'America/Sao_Paulo'); await sg.locator('table.av:not(.poll)').waitFor(); await sg.waitForTimeout(600);
     check(/Sun 10pm \(2 people\)/.test(await sg.locator('main').innerText()), 'choosing another zone moves the same hour, across midnight too');
   } catch (e) { fail.push('FAIL stopped: ' + e.message.split('\n')[0]); }
   finally {
