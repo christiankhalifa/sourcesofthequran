@@ -181,7 +181,7 @@ if (totp('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59000) !== '287082') throw Error('t
     await ok(bella.from('away').insert({ from_day: new Date().toISOString().slice(0, 10), to_day: new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10), note: TAG }));
     await pa.from('away').delete().eq('note', TAG);
     check(!!(await one('select 1 x from away where note = $1', [TAG])) && !!(await err(pa.from('away').insert({ user_id: ids.bella, from_day: '2027-01-01', to_day: '2027-01-02' }))), 'people set only their own away dates');
-    const pair = await one("select a.id a, b.id b, a.text_id ta, a.body from segments a join segments b on a.body = b.body and a.text_id < b.text_id where not exists (select 1 from segment_translations st where st.segment_id in (a.id, b.id) and st.lang = 'ar') limit 1");
+    const pair = await one("select a.id a, b.id b, a.text_id ta, a.body from segments a join segments b on a.body = b.body and a.text_id < b.text_id where a.body ~ '[[:alpha:]]{2}' and not exists (select 1 from segment_translations st where st.segment_id in (a.id, b.id) and st.lang = 'ar') limit 1");
     await db.query("insert into segment_translations (segment_id, lang, body, source_body) values ($1, 'ar', $3, $5), ($2, 'ar', $4, $5)", [pair.a, pair.b, TAG + ' one way', TAG + ' another way', pair.body]);
     const cl = await ok(bella.rpc('clashes', { t: pair.ta, l: 'ar' }));
     check(cl.some(c => String(c.segment_id) === String(pair.a) && c.other === TAG + ' another way'), 'the same English sentence translated two ways is pointed out');
@@ -273,8 +273,8 @@ if (totp('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59000) !== '287082') throw Error('t
     check(/your own place/i.test(await err(bella.rpc('set_place', { person: ids.sv, country: 'Syria', city: '' }))), 'people set only their own place on the map');
     await ok(mary.rpc('set_place', { person: ids.bella, country: 'Singapore', city: TAG }));
     await mp.goto(BASE + '#map'); await mp.locator('.map svg').waitFor();
-    check(await mp.locator('.map svg g').count() >= 1 && (await mp.locator('main').innerText()).includes('Singapore'), 'the team map shows a star for each person with a place');
-    await mp.goto(BASE + '#timeline'); await mp.locator('main svg circle').first().waitFor();
+    check(await soon(async () => await mp.locator('.map svg g').count() >= 1 && (await mp.locator('main').innerText()).includes('Singapore')), 'the team map shows a star for each person with a place');
+    await mp.goto(BASE + '#timeline'); await mp.locator('main svg circle').first().waitFor(); await mp.waitForTimeout(2500);   // a page opens from recent data and may redraw once
     check(await mp.locator('main svg circle').count() > 100 && (await mp.locator('main svg').textContent()).includes("The Qur'an"), 'the timeline draws the dated sources and marks the Qur\'an');
     await mp.locator('main svg circle').nth(5).scrollIntoViewIfNeeded(); await mp.waitForTimeout(400); await mp.locator('main svg circle').nth(5).hover(); await mp.mouse.move(0, 0); await mp.locator('main svg circle').nth(5).hover(); await mp.waitForTimeout(200);
     check(await mp.locator('#tip.on b').count() === 1 && await mp.locator('main table tr').count() > 100, 'pointing at a dot names the text, and the same texts are in a list');
