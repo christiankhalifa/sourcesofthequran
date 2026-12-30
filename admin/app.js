@@ -90,7 +90,7 @@ const ini = id => D.person[id]?.initials || '';
 const avatar = (id, cls = '', attrs = 'aria-hidden="true"') => { const p = D.person[id] || {}, t = esc(p.initials || (p.name || '?').slice(0, 2).toUpperCase()); return p.photo ? `<img class="avatar ${cls}" src="${esc(p.photo)}" alt="" ${attrs}>` : `<span class="avatar ${cls}" ${attrs}>${t}</span>`; };
 // Times are shown in the person's chosen time zone. Dates without a time are left alone, so a due date never slips a day.
 for (const m of ['toLocaleString', 'toLocaleTimeString']) { const orig = Date.prototype[m]; Date.prototype[m] = function (l, o) { const tz = D?.me?.tz; return orig.call(this, l, tz && (!o || o.timeStyle || o.hour) && !o?.timeZone ? { ...o, timeZone: tz } : o); }; }
-const NKINDS = [['assign', 'A text is assigned to me'], ['checks', 'A text is waiting for my check, or ready to publish'], ['mine', 'News on my translations: comments, changes asked, published'], ['tickets', 'Tickets'], ['mentions', 'Someone mentions me'], ['reminders', 'Reminders about due and stuck texts'], ['team', 'Announcements and the weekly summary']];
+const NKINDS = [['assign', 'A text is assigned to me'], ['checks', 'A text is waiting for my check, or ready to publish'], ['mine', 'News on my translations: comments, changes asked, published'], ['tickets', 'Tickets'], ['mentions', 'Someone mentions me'], ['reminders', 'Reminders: meetings, and texts that are due or stuck'], ['team', 'Announcements, new meetings, date polls and the weekly summary']];
 // The browser decides when the app can be installed and says so with an event, often a few seconds after the page opens.
 // So the install box is redrawn when that arrives. Where no button is possible, it gives the steps for that device.
 let installEvt = null;
@@ -641,31 +641,68 @@ V.motifs = async () => {
       ${dated.length ? `<svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:700px" role="img" aria-label="Motifs over time">${motifs.map((m, i) => { const y = 24 + i * 44; return `<text x="0" y="${y + 5}" font-size="14" fill="#1a1f2b">${esc(m.name.length > 36 ? m.name.slice(0, 35) + '…' : m.name)}</text><line x1="${L}" x2="${W - 10}" y1="${y}" y2="${y}" stroke="#e3ded2"/>${dated.filter(t => mk[m.id + '|' + t.id] !== undefined).map(t => { const v = mk[m.id + '|' + t.id]; return `<circle cx="${x(t.composed_year)}" cy="${y}" r="8" fill="${v ? '#3a5a40' : '#fff'}" stroke="${v ? '#3a5a40' : '#9b2c2c'}" stroke-width="2"><title>${esc(t.title)} (${esc(t.composed_label)}): ${lab(v)}</title></circle>`; }).join('')}`; }).join('')}<text x="${x(lo)}" y="${H - 8}" font-size="13" fill="#5d6470" text-anchor="middle">${yearLabel(lo)}</text>${hi > lo ? `<text x="${x(hi)}" y="${H - 8}" font-size="13" fill="#5d6470" text-anchor="middle">${yearLabel(hi)}</text>` : ''}</svg><p class="mute">Filled: present. Outlined in red: absent.</p>` : ''}</div>`);
 };
 
-// Hours a time zone is ahead of UTC right now, so summer time is always right. 5.5 for India.
-const zoneOff = z => { try { const d = new Date(); return (Date.parse(d.toLocaleString('en-US', { timeZone: z })) - Date.parse(d.toLocaleString('en-US', { timeZone: 'UTC' }))) / 36e5; } catch { return 0; } };
+// Hours a time zone is ahead of UTC at a moment (now, unless given), so summer time is always right. 5.5 for India.
+const zoneOff = (z, d = new Date()) => { try { return (Date.parse(d.toLocaleString('en-US', { timeZone: z })) - Date.parse(d.toLocaleString('en-US', { timeZone: 'UTC' }))) / 36e5; } catch { return 0; } };
 const ZONES = [['America/Los_Angeles', 'Los Angeles'], ['America/New_York', 'New York'], ['America/Sao_Paulo', 'Brazil (São Paulo)'], ['UTC', 'UTC'], ['Europe/London', 'UK, Portugal'], ['Europe/Berlin', 'Central Europe'], ['Africa/Lagos', 'Nigeria'],
   ['Europe/Athens', 'Greece'], ['Africa/Cairo', 'Egypt'], ['Europe/Moscow', 'Moscow'], ['Asia/Riyadh', 'Saudi Arabia, Iraq'], ['Asia/Tehran', 'Iran'], ['Asia/Kabul', 'Afghanistan'], ['Asia/Karachi', 'Pakistan'], ['Asia/Tashkent', 'Uzbekistan'],
   ['Asia/Kolkata', 'India'], ['Asia/Dhaka', 'Bangladesh'], ['Asia/Jakarta', 'Indonesia (Jakarta)'], ['Asia/Singapore', 'Singapore, Malaysia'], ['Asia/Manila', 'Philippines'], ['Asia/Tokyo', 'Japan']];
+const myZone = () => D.me.tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
+// '2027-01-08T14:00' as read on a clock in zone z, as an exact moment; and back again
+const fromZone = (local, z) => { const t = Date.parse(local + 'Z'); return new Date(t - zoneOff(z, new Date(t - zoneOff(z, new Date(t)) * 36e5)) * 36e5); };
+const inZone = (d, z) => new Date(+d + zoneOff(z, d) * 36e5).toISOString().slice(0, 16);
+const dayName = day => new Date(day + 'T00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+const hourName = t => { const [h, m] = t.split(':'); return (h % 12 || 12) + (m === '00' ? '' : ':' + m) + (h < 12 ? 'am' : 'pm'); };
+// Who a post, meeting or poll is for. Nothing ticked means everyone; the database applies the same rule (is_for).
+const isFor = (u, x) => { const r = D.userRoles.filter(y => y.user_id === u); return r.length > 0 && (!x.roles.length || r.some(y => x.roles.includes(y.role))) && (!x.langs.length || D.userLangs.some(y => y.user_id === u && y.level === 'main' && x.langs.includes(y.lang))); };
+const forTag = x => x.langs.length || x.roles.length ? ` <span class="pill">For: ${esc([x.langs.map(langName).join(', '), x.roles.map(r => D.roles.find(y => y.key === r)?.name || r).join(', ')].filter(Boolean).join(' · '))}</span>` : '';
+const audience = (x = { langs: [], roles: [] }) => `<details class="aud" ${x.langs.length || x.roles.length ? 'open' : ''}><summary><b>Who is it for?</b> <span id="audwho"></span></summary><p class="mute">Tick nothing for everyone. Tick Arabic and Translator for the Arabic translators only.</p>
+  <p><b>Languages</b></p>${checks('langs', D.langs.map(l => [l.code, l.name]), x.langs)}<p><b>Roles</b></p>${checks('roles', D.roles.map(r => [r.key, r.name]), x.roles)}</details>`;
+const readAudience = fd => { const x = { langs: fd.getAll('langs'), roles: fd.getAll('roles') }; if (!D.profiles.some(u => isFor(u.id, x))) throw Error('Nobody on the team matches that choice'); return x; };
+// says who will be told, and keeps up as boxes are ticked
+function paintAudience() {
+  const f = $('#dlg form'), show = () => { const fd = new FormData(f), x = { langs: fd.getAll('langs'), roles: fd.getAll('roles') }, to = D.profiles.filter(u => isFor(u.id, x));
+    $('#audwho').textContent = !x.langs.length && !x.roles.length ? 'Everyone' : to.length ? to.length + (to.length === 1 ? ' person: ' : ' people: ') + to.map(u => u.name).join(', ') : 'Nobody matches'; };
+  f.addEventListener('change', show); show();
+}
+// One date poll: a column per date and a row per hour, as they fall in the chosen time zone.
+function pollGrid(p, zone) {
+  const who = {}, cell = {};
+  for (const a of D.pollAnswers) if (a.poll_id === p.id) (who[Date.parse(a.slot)] ??= []).push(a.user_id);
+  for (const x of p.slots) cell[inZone(new Date(x), zone)] = Date.parse(x);
+  const keys = Object.keys(cell).sort(), days = [...new Set(keys.map(k => k.slice(0, 10)))], hours = [...new Set(keys.map(k => k.slice(11)))].sort();
+  const most = Math.max(1, ...Object.values(who).map(w => w.length)), done = new Set(Object.values(who).flat()), wait = D.profiles.filter(u => !done.has(u.id) && isFor(u.id, p));
+  const best = keys.filter(k => who[cell[k]]).sort((a, b) => who[cell[b]].length - who[cell[a]].length).slice(0, 3), A = can('announce'), name = k => dayName(k.slice(0, 10)) + ' ' + hourName(k.slice(11));
+  return `<div class="comment" data-poll="${p.id}"><div class="row between"><h3>${esc(p.title)}${forTag(p)}</h3>${A ? `<button class="x" data-act="dropPoll" data-v="${p.id}">Remove</button>` : ''}</div>
+    <p>${best.length ? 'Best times: ' + best.map(k => `<b>${name(k)}</b> (${who[cell[k]].length})${A ? ` <button class="chip" data-act="meeting" data-v="${p.id}" data-l="${cell[k]}">Set this time</button>` : ''}`).join(' ') : 'Nobody has answered yet. Click every hour you can come.'}</p>
+    <div class="scroll"><table class="av poll"><tr><th></th>${days.map(d => `<th>${dayName(d)}</th>`).join('')}</tr>${hours.map(h => `<tr><th>${hourName(h)}</th>${days.map(d => { const k = d + 'T' + h, x = cell[k]; if (!x) return '<td></td>'; const w = who[x] || [];
+      return `<td><button class="a${Math.ceil(3 * w.length / most)} ${w.includes(D.uid) ? 'me' : ''}" data-act="pollPick" data-v="${p.id}" data-l="${x}" title="${esc(w.map(pname).join(', '))}" aria-pressed="${w.includes(D.uid)}" aria-label="${name(k)}: ${w.length} available">${w.length || ''}</button></td>`; }).join('')}</tr>`).join('')}</table></div>
+    <p class="mute">${done.size} answered${wait.length ? ' · not yet: ' + esc(wait.map(u => u.name).join(', ')) : ''}</p></div>`;
+}
 V.team = async () => {
-  const [ann, meet, avail, replies] = await Promise.all([q(sb.from('announcements').select('*').order('id', { ascending: false }).limit(50)), q(sb.from('meetings').select('*').gte('starts_at', new Date(Date.now() - 864e5).toISOString()).order('starts_at')), all('availability'), all('meeting_replies')]);
-  D.avail = avail;
+  const [ann, meet, avail, replies, polls, answers] = await Promise.all([q(sb.from('announcements').select('*').order('id', { ascending: false }).limit(50)), q(sb.from('meetings').select('*').gte('starts_at', new Date(Date.now() - 864e5).toISOString()).order('starts_at')), all('availability'), all('meeting_replies'), q(sb.from('date_polls').select('*').eq('closed', false).order('id', { ascending: false })), all('poll_answers')]);
+  D.avail = avail; D.polls = polls; D.pollAnswers = answers;
+  const zone = ui.zone === 'me' ? myZone() : ui.zone, open = polls.filter(p => p.slots.some(x => Date.parse(x) > Date.now()));
   // Each meeting in your own time and in Singapore time (Mary's), with who said they can come.
   const sgt = d => new Date(d).toLocaleString([], { timeZone: 'Asia/Singapore', weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
   const rsvp = m => { const r = replies.filter(x => x.meeting_id === m.id), mine = r.find(x => x.user_id === D.uid), yes = r.filter(x => x.coming), no = r.filter(x => !x.coming);
     return `<div class="row" style="margin-top:8px"><span class="mute">Can you make it?</span><button class="btn ${mine?.coming === true ? 'p' : ''}" data-act="rsvp" data-v="${m.id}" data-l="1" aria-pressed="${mine?.coming === true}">Available</button><button class="btn ${mine?.coming === false ? 'p' : ''}" data-act="rsvp" data-v="${m.id}" data-l="0" aria-pressed="${mine?.coming === false}">Unavailable</button></div>
-      <p class="mute" style="margin:6px 0 0">${yes.length} available${yes.length ? ': ' + esc(yes.map(x => pname(x.user_id)).join(', ')) : ''} · ${no.length} unavailable${no.length ? ': ' + esc(no.map(x => pname(x.user_id)).join(', ')) : ''} · ${Math.max(0, D.profiles.length - r.length)} not answered</p>`; };
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], who = x => avail.filter(a => a.slot === x).map(a => a.user_id), myZone = D.me.tz || Intl.DateTimeFormat().resolvedOptions().timeZone, off = zoneOff(ui.zone === 'me' ? myZone : ui.zone), whole = Math.floor(off), mins = Math.round((off - whole) * 60),
+      <p class="mute" style="margin:6px 0 0">${yes.length} available${yes.length ? ': ' + esc(yes.map(x => pname(x.user_id)).join(', ')) : ''} · ${no.length} unavailable${no.length ? ': ' + esc(no.map(x => pname(x.user_id)).join(', ')) : ''} · ${D.profiles.filter(u => isFor(u.id, m) && !r.some(x => x.user_id === u.id)).length} not answered</p>`; };
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], who = x => avail.filter(a => a.slot === x).map(a => a.user_id), off = zoneOff(zone), whole = Math.floor(off), mins = Math.round((off - whole) * 60),
     slot = (d, h) => (d * 24 + h - whole + 168) % 168, hl = h => (h % 12 || 12) + (mins ? ':' + mins : '') + (h < 12 ? 'am' : 'pm');
   // shades are relative to the busiest hour, so the best times stand out however big the team is
   const most = Math.max(1, ...Object.values(avail.reduce((m, a) => (m[a.slot] = (m[a.slot] || 0) + 1, m), {})));
   const best = []; for (let d = 0; d < 7; d++) for (let h = 0; h < 24; h++) { const n = who(slot(d, h)).length; if (n > 1) best.push({ n, s: days[d] + ' ' + hl(h) }); } best.sort((a, b) => b.n - a.n);
   return head('Team and meetings', 'Announcements, meetings and availability in one place, shown in your chosen time zone.') +
-    `<div class="two"><div class="card"><div class="row between"><h2>Announcements</h2>${can('announce') ? '<button class="btn" data-act="announce">Post</button>' : ''}</div>${ann.map(a => `<div class="comment"><b>${esc(pname(a.author))}</b> <span class="mute">${new Date(a.created_at).toLocaleDateString()}</span><br>${esc(a.body)}</div>`).join('') || '<p class="mute">Nothing yet.</p>'}</div>
-    <div class="card"><div class="row between"><h2>Meetings</h2>${can('announce') ? '<button class="btn" data-act="meeting">Schedule</button>' : ''}</div>${meet.map(m => `<div class="comment"><b>${esc(m.title)}</b><br>${esc(new Date(m.starts_at).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))} <span class="mute">your time · ${esc(sgt(m.starts_at))} Singapore</span>${m.agenda ? '<br><span class="mute">' + esc(m.agenda) + '</span>' : ''}${rsvp(m)}</div>`).join('') || '<p class="mute">No meetings scheduled.</p>'}</div></div>
+    `<div class="two"><div class="card"><div class="row between"><h2>Announcements</h2>${can('announce') ? '<button class="btn" data-act="announce">Post</button>' : ''}</div>${ann.map(a => `<div class="comment"><b>${esc(pname(a.author))}</b> <span class="mute">${new Date(a.created_at).toLocaleDateString()}</span>${forTag(a)}<br>${esc(a.body)}</div>`).join('') || '<p class="mute">Nothing yet.</p>'}</div>
+    <div class="card"><div class="row between"><h2>Meetings</h2>${can('announce') ? '<button class="btn" data-act="meeting">Schedule</button>' : ''}</div>${meet.map(m => `<div class="comment"><b>${esc(m.title)}</b>${forTag(m)}<br>${esc(new Date(m.starts_at).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))} <span class="mute">your time · ${esc(sgt(m.starts_at))} Singapore</span>${m.agenda ? '<br><span class="mute">' + esc(m.agenda) + '</span>' : ''}${rsvp(m)}</div>`).join('') || '<p class="mute">No meetings scheduled. You get a notification when there is one, and reminders a day and an hour before.</p>'}</div></div>
     ${prayerCard(true)}
     <div class="card"><div class="row between"><h2>Away dates</h2><button class="btn" data-act="addAway">Add your dates</button></div>${D.away.filter(a => a.to_day >= today()).sort((a, b) => a.from_day.localeCompare(b.from_day)).map(a => `<div class="row between comment"><span><b>${esc(pname(a.user_id))}</b> · ${esc(a.from_day)} to ${esc(a.to_day)}${a.note ? ' · <span class="mute">' + esc(a.note) + '</span>' : ''}${awayOn(a.user_id, today()) === a ? ' <span class="pill s-outdated">Away now</span>' : ''}</span>${a.user_id === D.uid ? `<button class="x" data-act="dropAway" data-v="${a.id}">Remove</button>` : ''}</div>`).join('') || '<p class="mute">Nobody has marked time away. People who are away show as such when texts are assigned.</p>'}</div>
-    <div class="card scroll"><div class="row between"><h2>When can everyone meet?</h2><label>Time zone <select id="tz"><option value="me" ${ui.zone === 'me' ? 'selected' : ''}>My time (${esc(myZone.split('/').pop().replace(/_/g, ' '))})</option>${ZONES.map(([z, n]) => `<option value="${z}" ${z === ui.zone ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
-    <p>${best.length ? 'Best times: <b>' + best.slice(0, 3).map(b => b.s + ' (' + b.n + ' people)').join(', ') + '</b>' : 'No overlap yet.'}</p><p class="mute">Hours are in the time zone chosen above. Click a slot to add or remove your own availability. A thick border marks yours.</p>
+    <div class="card scroll"><div class="row between"><h2>When can everyone meet?</h2><label>Time zone <select id="tz"><option value="me" ${ui.zone === 'me' ? 'selected' : ''}>My time (${esc(myZone().split('/').pop().replace(/_/g, ' '))})</option>${ZONES.map(([z, n]) => `<option value="${z}" ${z === ui.zone ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
+    <p class="mute">Hours are in the time zone chosen above. Click an hour to add or remove yourself. A thick border marks yours.</p>
+    <div class="row between"><h3>Specific dates</h3>${can('announce') ? '<button class="btn" data-act="askDates">Ask about dates</button>' : ''}</div>
+    ${open.map(p => pollGrid(p, zone)).join('') || '<p class="mute">Nothing to answer right now.</p>'}
+    <h3 style="margin-top:26px">A usual week</h3>
+    <p>${best.length ? 'Best times: <b>' + best.slice(0, 3).map(b => b.s + ' (' + b.n + ' people)').join(', ') + '</b>' : 'No overlap yet.'}</p><p class="mute">The hours you are free in most weeks. Fill it in once.</p>
     <table class="av"><tr><th></th>${days.map(d => `<th>${d}</th>`).join('')}</tr>${Array.from({ length: 18 }, (_, i) => i + 6).map(h => `<tr><th>${hl(h)}</th>${days.map((d, i) => { const x = slot(i, h), w = who(x); return `<td><button class="a${Math.ceil(3 * w.length / most)} ${w.includes(D.uid) ? 'me' : ''}" data-act="avail" data-v="${x}" title="${esc(w.map(pname).join(', '))}" aria-label="${d} ${hl(h)}: ${w.length} available">${w.length || ''}</button></td>`; }).join('')}</tr>`).join('')}</table></div>`;
 };
 
@@ -1076,7 +1113,7 @@ window.addEventListener('hashchange', go);
 // has unsaved text, or has a dialog open: then it waits until they are done.
 // ponytail: every change reloads the page's data; fine for a team this size, load single rows if it grows past ~50 people online
 let live = null, online = [], timer;
-const LIVE = ['jobs', 'activity', 'notifications', 'tickets', 'ticket_comments', 'job_comments', 'announcements', 'meetings', 'meeting_replies', 'text_sets'];
+const LIVE = ['jobs', 'activity', 'notifications', 'tickets', 'ticket_comments', 'job_comments', 'announcements', 'meetings', 'meeting_replies', 'text_sets', 'date_polls', 'poll_answers'];
 const busy = () => $('dialog[open], .app.open, .sugg') || document.activeElement?.matches('main input, main textarea, main select, header input') ||
   [...document.querySelectorAll('main textarea, main input[type=text]')].some(t => t.value !== t.defaultValue);
 const soon = (ms = 700) => { clearTimeout(timer); timer = setTimeout(refresh, ms); };
@@ -1543,11 +1580,35 @@ const ACT = {
     const x = +d.v, has = D.avail.some(a => a.user_id === D.uid && a.slot === x);
     if (has) await q(sb.from('availability').delete().eq('user_id', D.uid).eq('slot', x)); else await q(sb.from('availability').insert({ slot: x }));
   },
-  announce() { form('Post announcement', '<label class="field">Message<textarea name="body" required style="min-height:110px"></textarea></label>', 'Post to everyone', async f => { await q(sb.from('announcements').insert({ body: f.body })); toast('Posted'); }); return false; },
-  meeting() {
-    form('Schedule meeting', F('title', 'Title', 'Team meeting') + '<label class="field">Date and time (your time)<input type="datetime-local" name="when" required></label><label class="field">Agenda<textarea name="agenda" style="min-height:90px"></textarea></label>', 'Schedule', async f => {
-      await q(sb.from('meetings').insert({ title: f.title, starts_at: new Date(f.when).toISOString(), agenda: f.agenda })); toast('Meeting scheduled');
-    }); return false;
+  announce() { form('Post announcement', '<label class="field">Message<textarea name="body" required style="min-height:110px"></textarea></label>' + audience(), 'Post', async (f, fd) => { await q(sb.from('announcements').insert({ body: f.body, ...readAudience(fd) })); toast('Posted'); }); paintAudience(); return false; },
+  async pollPick(d) {
+    const x = +d.l, mine = D.pollAnswers.find(a => a.poll_id === +d.v && a.user_id === D.uid && Date.parse(a.slot) === x);
+    if (mine) await q(sb.from('poll_answers').delete().eq('poll_id', +d.v).eq('user_id', D.uid).eq('slot', mine.slot)); else await q(sb.from('poll_answers').insert({ poll_id: +d.v, slot: new Date(x).toISOString() }));
+  },
+  askDates() {
+    const z = myZone(), now = inZone(new Date(), z).slice(0, 10), monday = Date.parse(now) - (new Date(now).getUTCDay() + 6) % 7 * 864e5;
+    // ponytail: six months ahead covers planning a meeting; raise the number if anyone needs further
+    const days = Array.from({ length: 182 }, (_, i) => new Date(monday + i * 864e5).toISOString().slice(0, 10));
+    const hour = (n, l, v) => `<label class="field">${l}<select name="${n}">${Array.from({ length: 25 }, (_, h) => `<option value="${h}" ${h === v ? 'selected' : ''}>${h === 24 ? 'midnight' : hourName(h + ':00')}</option>`).join('')}</select></label>`;
+    form('Ask about dates', F('title', 'What is it for?', 'Team meeting') + `<p><b>Which dates?</b></p><div class="cal">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<span class="mute">${d}</span>`).join('')}${days.map(d => `<label><input type="checkbox" name="days" value="${d}" ${d < now ? 'disabled' : ''} aria-label="${dayName(d)}"><span>${dayName(d).split(' ').slice(1).join(' ')}</span></label>`).join('')}</div>
+      <div class="row">${hour('from', 'From (your time)', 9)}${hour('to', 'Until', 21)}</div><p class="mute">Each person gets a notification and sees these hours in their own time.</p>${audience()}`, 'Ask', async (f, fd) => {
+      const picked = fd.getAll('days'), slots = [];
+      if (!picked.length) throw Error('Choose at least one date');
+      if (+f.to <= +f.from) throw Error('"Until" has to be later than "From"');
+      for (const d of picked) for (let h = +f.from; h < +f.to; h++) { const t = fromZone(`${d}T${String(h).padStart(2, '0')}:00`, z); if (t > new Date()) slots.push(t.toISOString()); }
+      if (!slots.length) throw Error('Those hours have already passed');
+      if (slots.length > 400) throw Error('That is too many hours to choose from. Pick fewer dates or a shorter part of the day.');
+      await q(sb.from('date_polls').insert({ title: f.title, slots: [...new Set(slots)], ...readAudience(fd) })); toast('Sent');
+    }); paintAudience(); return false;
+  },
+  async dropPoll(d) { if (!confirm('Remove this poll and all its answers?')) return false; await q(sb.from('date_polls').delete().eq('id', +d.v)); toast('Removed'); },
+  meeting(d) {
+    const p = D.polls.find(x => x.id === +d.v);   // set when a poll's best time was chosen
+    form('Schedule meeting', F('title', 'Title', p?.title || 'Team meeting') + `<label class="field">Date and time (your time)<input type="datetime-local" name="when" value="${p ? inZone(new Date(+d.l), myZone()) : ''}" required></label>` + '<label class="field">Agenda<textarea name="agenda" style="min-height:90px"></textarea></label>' + audience(p), 'Schedule', async (f, fd) => {
+      await q(sb.from('meetings').insert({ title: f.title, starts_at: fromZone(f.when, myZone()).toISOString(), agenda: f.agenda, ...readAudience(fd) }));
+      if (p) await q(sb.from('date_polls').update({ closed: true }).eq('id', p.id));
+      toast('Meeting scheduled, and the people it is for have been told');
+    }); paintAudience(); return false;
   },
   person(d) {
     const u = D.person[d.v], R = can('roles');
