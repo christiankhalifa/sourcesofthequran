@@ -57,10 +57,10 @@ async function load() {
   const uid = session.user.id;
   const [aal, factors] = await Promise.all([q(sb.auth.mfa.getAuthenticatorAssuranceLevel()), q(sb.auth.mfa.listFactors())]);
   if (aal.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') return { need2: factors.totp.filter(x => x.status === 'verified') };
-  const [langs, roles, rolePerms, profiles, userRoles, userLangs, topics, fps, texts, segs, links, jobs, notes, settings, away, prayer] = await Promise.all([
+  const [langs, roles, rolePerms, profiles, userRoles, userLangs, topics, fps, texts, segs, links, jobs, notes, settings, away, prayer, wrote] = await Promise.all([
     all('languages'), all('roles'), all('role_perms'), all('profiles'), all('user_roles'), all('user_langs'), all('topics'),
     all('focus_points'), all('texts', 'id,kind,tradition,title,version,composed_label,composed_year'), all('segments', 'id,text_id,n'), all('focus_point_texts', 'focus_point_id,text_id,seg_from,seg_to,position'),
-    all('jobs'), q(sb.from('notifications').select('*').eq('user_id', uid).order('id', { ascending: false }).limit(200)), all('settings'), all('away'), all('prayer')]);
+    all('jobs'), q(sb.from('notifications').select('*').eq('user_id', uid).order('id', { ascending: false }).limit(200)), all('settings'), all('away'), all('prayer'), q(sb.rpc('my_written_jobs'))]);
   const myRoles = userRoles.filter(r => r.user_id === uid).map(r => r.role);
   const d = {
     uid, email: session.user.email, factors: factors.totp.filter(x => x.status === 'verified'), langs, roles, rolePerms, profiles, userRoles, userLangs, topics, fps, texts, links, jobs, notes,
@@ -73,7 +73,7 @@ async function load() {
     text: Object.fromEntries(texts.map(t => [t.id, t])),
     person: Object.fromEntries(profiles.map(p => [p.id, p])),
     prayer, away, help: settings.find(x => x.key === 'help_videos')?.value || {}, sheetReport: settings.find(x => x.key === 'sheet_report')?.value,
-    segCount: {}, job: {},
+    segCount: {}, job: {}, wrote: new Set(wrote),
     goal: settings.find(s => s.key === 'site_goal')?.value || { date: '2027-03-31', count: 10 },
   };
   segs.forEach(s => d.segCount[s.text_id] = (d.segCount[s.text_id] || 0) + 1);
@@ -159,9 +159,9 @@ const visibleLangs = () => can('overview') ? D.langs.map(l => l.code) : D.myLang
 const fpTexts = fpId => D.links.filter(l => l.focus_point_id === fpId).sort((a, b) => a.position - b.position).map(l => ({ ...l, text: D.text[l.text_id] }));
 const textFps = textId => D.links.filter(l => l.text_id === textId).map(l => ({ ...l, fp: D.fps.find(f => f.id === l.focus_point_id) }));
 
-// Two checks by two different people, and never by the translator.
+// Two checks by two different people, and never by anyone who translated part of it.
 function proofBlock(j) {
-  if (j.translated_by === D.uid) return 'You translated this text, so someone else has to check it.';
+  if (j.translated_by === D.uid || D.wrote.has(j.id)) return 'You translated this text, or part of it, so someone else has to check it.';
   if (j.status === 'pr2' && j.p1 === D.uid) return 'You did proofread 1, so a different person has to do proofread 2.';
   if (j.status === 'web2' && j.w1 === D.uid) return 'You did website check 1, so a different person has to do website check 2.';
   return '';

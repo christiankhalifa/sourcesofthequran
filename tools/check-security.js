@@ -85,8 +85,13 @@ const refused = async (p, msg) => { const { data, error } = await p; check(!!err
     await must(c.rpc('submit_job', { t: text, l: L }));
     const j = +(await one('select id from jobs where text_id = $1 and lang = $2', [text, L])).id;
     await refused(a.rpc('approve_job', { job: j }), 'the translator cannot proofread their own work, even when someone else sent it');
+    const segIds = (await db.query('select id from segments where text_id = $1', [text])).rows.map(r => r.id);
+    await db.query('update segment_translations set updated_by = $1 where lang = $2 and segment_id = any($3)', [c.uid, L, segIds]);
+    await refused(a.rpc('approve_job', { job: j }), 'nor when someone else edited every section afterwards');
+    check((await must(a.rpc('my_written_jobs'))).includes(j) && !(await must(hd.rpc('my_written_jobs'))).includes(j), 'the Proofread page knows which texts are your own');
     await db.query("update jobs set status = 'pr1', p1 = null where id = $1", [j]);
     await must(hd.rpc('approve_job', { job: j }));
+    check(!(await one("select count(*)::int n from notifications where user_id = any($1) and link = $2 and body like '%proofread 2%'", [[a.uid, c.uid, hd.uid], 'job/' + j])).n, 'people who may not do the next check are not asked to');
     await refused(hd.rpc('approve_job', { job: j }), 'the same person cannot do both proofreads');
     await refused(tr.rpc('save_translation', { t: text, l: L, parts }), 'a translation cannot be changed while it is being checked');
     await refused(abd.rpc('publish_job', { job: j }), 'an admin cannot publish before all four checks');
