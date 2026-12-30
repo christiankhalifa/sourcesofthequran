@@ -47,7 +47,7 @@ function csv(name, rows) {
 
 // ---------- data ----------
 let D = null;
-const ui = { tm: 'sum', jl: 'all', topic: 'all', tf: 'all', sheet: 0, tz: 8 };
+const ui = { tm: 'sum', jl: 'all', topic: 'all', tf: 'all', sheet: 0, zone: 'me' };
 try { Object.assign(ui, JSON.parse(localStorage.getItem('iqp-ui') || '{}')); } catch { }
 const saveUi = () => { try { localStorage.setItem('iqp-ui', JSON.stringify(ui)); } catch { } };
 
@@ -641,6 +641,11 @@ V.motifs = async () => {
       ${dated.length ? `<svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:700px" role="img" aria-label="Motifs over time">${motifs.map((m, i) => { const y = 24 + i * 44; return `<text x="0" y="${y + 5}" font-size="14" fill="#1a1f2b">${esc(m.name.length > 36 ? m.name.slice(0, 35) + '…' : m.name)}</text><line x1="${L}" x2="${W - 10}" y1="${y}" y2="${y}" stroke="#e3ded2"/>${dated.filter(t => mk[m.id + '|' + t.id] !== undefined).map(t => { const v = mk[m.id + '|' + t.id]; return `<circle cx="${x(t.composed_year)}" cy="${y}" r="8" fill="${v ? '#3a5a40' : '#fff'}" stroke="${v ? '#3a5a40' : '#9b2c2c'}" stroke-width="2"><title>${esc(t.title)} (${esc(t.composed_label)}): ${lab(v)}</title></circle>`; }).join('')}`; }).join('')}<text x="${x(lo)}" y="${H - 8}" font-size="13" fill="#5d6470" text-anchor="middle">${yearLabel(lo)}</text>${hi > lo ? `<text x="${x(hi)}" y="${H - 8}" font-size="13" fill="#5d6470" text-anchor="middle">${yearLabel(hi)}</text>` : ''}</svg><p class="mute">Filled: present. Outlined in red: absent.</p>` : ''}</div>`);
 };
 
+// Hours a time zone is ahead of UTC right now, so summer time is always right. 5.5 for India.
+const zoneOff = z => { try { const d = new Date(); return (Date.parse(d.toLocaleString('en-US', { timeZone: z })) - Date.parse(d.toLocaleString('en-US', { timeZone: 'UTC' }))) / 36e5; } catch { return 0; } };
+const ZONES = [['America/Los_Angeles', 'Los Angeles'], ['America/New_York', 'New York'], ['America/Sao_Paulo', 'Brazil (São Paulo)'], ['UTC', 'UTC'], ['Europe/London', 'UK, Portugal'], ['Europe/Berlin', 'Central Europe'], ['Africa/Lagos', 'Nigeria'],
+  ['Europe/Athens', 'Greece'], ['Africa/Cairo', 'Egypt'], ['Europe/Moscow', 'Moscow'], ['Asia/Riyadh', 'Saudi Arabia, Iraq'], ['Asia/Tehran', 'Iran'], ['Asia/Kabul', 'Afghanistan'], ['Asia/Karachi', 'Pakistan'], ['Asia/Tashkent', 'Uzbekistan'],
+  ['Asia/Kolkata', 'India'], ['Asia/Dhaka', 'Bangladesh'], ['Asia/Jakarta', 'Indonesia (Jakarta)'], ['Asia/Singapore', 'Singapore, Malaysia'], ['Asia/Manila', 'Philippines'], ['Asia/Tokyo', 'Japan']];
 V.team = async () => {
   const [ann, meet, avail, replies] = await Promise.all([q(sb.from('announcements').select('*').order('id', { ascending: false }).limit(50)), q(sb.from('meetings').select('*').gte('starts_at', new Date(Date.now() - 864e5).toISOString()).order('starts_at')), all('availability'), all('meeting_replies')]);
   D.avail = avail;
@@ -649,16 +654,19 @@ V.team = async () => {
   const rsvp = m => { const r = replies.filter(x => x.meeting_id === m.id), mine = r.find(x => x.user_id === D.uid), yes = r.filter(x => x.coming), no = r.filter(x => !x.coming);
     return `<div class="row" style="margin-top:8px"><span class="mute">Can you make it?</span><button class="btn ${mine?.coming === true ? 'p' : ''}" data-act="rsvp" data-v="${m.id}" data-l="1" aria-pressed="${mine?.coming === true}">Available</button><button class="btn ${mine?.coming === false ? 'p' : ''}" data-act="rsvp" data-v="${m.id}" data-l="0" aria-pressed="${mine?.coming === false}">Unavailable</button></div>
       <p class="mute" style="margin:6px 0 0">${yes.length} available${yes.length ? ': ' + esc(yes.map(x => pname(x.user_id)).join(', ')) : ''} · ${no.length} unavailable${no.length ? ': ' + esc(no.map(x => pname(x.user_id)).join(', ')) : ''} · ${Math.max(0, D.profiles.length - r.length)} not answered</p>`; };
-  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], who = x => avail.filter(a => a.slot === x).map(a => a.user_id), slot = (d, h) => (d * 24 + h - ui.tz + 168) % 168, hl = h => (h % 12 || 12) + (h < 12 ? 'am' : 'pm');
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], who = x => avail.filter(a => a.slot === x).map(a => a.user_id), myZone = D.me.tz || Intl.DateTimeFormat().resolvedOptions().timeZone, off = zoneOff(ui.zone === 'me' ? myZone : ui.zone), whole = Math.floor(off), mins = Math.round((off - whole) * 60),
+    slot = (d, h) => (d * 24 + h - whole + 168) % 168, hl = h => (h % 12 || 12) + (mins ? ':' + mins : '') + (h < 12 ? 'am' : 'pm');
+  // shades are relative to the busiest hour, so the best times stand out however big the team is
+  const most = Math.max(1, ...Object.values(avail.reduce((m, a) => (m[a.slot] = (m[a.slot] || 0) + 1, m), {})));
   const best = []; for (let d = 0; d < 7; d++) for (let h = 0; h < 24; h++) { const n = who(slot(d, h)).length; if (n > 1) best.push({ n, s: days[d] + ' ' + hl(h) }); } best.sort((a, b) => b.n - a.n);
   return head('Team and meetings', 'Announcements, meetings and availability in one place, shown in your chosen time zone.') +
     `<div class="two"><div class="card"><div class="row between"><h2>Announcements</h2>${can('announce') ? '<button class="btn" data-act="announce">Post</button>' : ''}</div>${ann.map(a => `<div class="comment"><b>${esc(pname(a.author))}</b> <span class="mute">${new Date(a.created_at).toLocaleDateString()}</span><br>${esc(a.body)}</div>`).join('') || '<p class="mute">Nothing yet.</p>'}</div>
     <div class="card"><div class="row between"><h2>Meetings</h2>${can('announce') ? '<button class="btn" data-act="meeting">Schedule</button>' : ''}</div>${meet.map(m => `<div class="comment"><b>${esc(m.title)}</b><br>${esc(new Date(m.starts_at).toLocaleString([], { dateStyle: 'full', timeStyle: 'short' }))} <span class="mute">your time · ${esc(sgt(m.starts_at))} Singapore</span>${m.agenda ? '<br><span class="mute">' + esc(m.agenda) + '</span>' : ''}${rsvp(m)}</div>`).join('') || '<p class="mute">No meetings scheduled.</p>'}</div></div>
     ${prayerCard(true)}
     <div class="card"><div class="row between"><h2>Away dates</h2><button class="btn" data-act="addAway">Add your dates</button></div>${D.away.filter(a => a.to_day >= today()).sort((a, b) => a.from_day.localeCompare(b.from_day)).map(a => `<div class="row between comment"><span><b>${esc(pname(a.user_id))}</b> · ${esc(a.from_day)} to ${esc(a.to_day)}${a.note ? ' · <span class="mute">' + esc(a.note) + '</span>' : ''}${awayOn(a.user_id, today()) === a ? ' <span class="pill s-outdated">Away now</span>' : ''}</span>${a.user_id === D.uid ? `<button class="x" data-act="dropAway" data-v="${a.id}">Remove</button>` : ''}</div>`).join('') || '<p class="mute">Nobody has marked time away. People who are away show as such when texts are assigned.</p>'}</div>
-    <div class="card scroll"><div class="row between"><h2>When can everyone meet?</h2><label>Time zone <select id="tz">${[[8, 'Singapore'], [3, 'UTC+3'], [0, 'UTC'], [2, 'Greece, winter'], [5, 'Pakistan'], [-3, 'Brazil, São Paulo'], [-5, 'New York, winter']].map(([v, n]) => `<option value="${v}" ${v === ui.tz ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
-    <p>${best.length ? 'Best times: <b>' + best.slice(0, 3).map(b => b.s + ' (' + b.n + ' people)').join(', ') + '</b>' : 'No overlap yet.'}</p><p class="mute">Click a slot to add or remove your own availability. A thick border marks yours.</p>
-    <table class="av"><tr><th></th>${days.map(d => `<th>${d}</th>`).join('')}</tr>${Array.from({ length: 18 }, (_, i) => i + 6).map(h => `<tr><th>${hl(h)}</th>${days.map((d, i) => { const x = slot(i, h), w = who(x); return `<td><button class="a${Math.min(3, w.length)} ${w.includes(D.uid) ? 'me' : ''}" data-act="avail" data-v="${x}" title="${esc(w.map(pname).join(', '))}" aria-label="${d} ${hl(h)}: ${w.length} available">${w.length || ''}</button></td>`; }).join('')}</tr>`).join('')}</table></div>`;
+    <div class="card scroll"><div class="row between"><h2>When can everyone meet?</h2><label>Time zone <select id="tz"><option value="me" ${ui.zone === 'me' ? 'selected' : ''}>My time (${esc(myZone.split('/').pop().replace(/_/g, ' '))})</option>${ZONES.map(([z, n]) => `<option value="${z}" ${z === ui.zone ? 'selected' : ''}>${n}</option>`).join('')}</select></label></div>
+    <p>${best.length ? 'Best times: <b>' + best.slice(0, 3).map(b => b.s + ' (' + b.n + ' people)').join(', ') + '</b>' : 'No overlap yet.'}</p><p class="mute">Hours are in the time zone chosen above. Click a slot to add or remove your own availability. A thick border marks yours.</p>
+    <table class="av"><tr><th></th>${days.map(d => `<th>${d}</th>`).join('')}</tr>${Array.from({ length: 18 }, (_, i) => i + 6).map(h => `<tr><th>${hl(h)}</th>${days.map((d, i) => { const x = slot(i, h), w = who(x); return `<td><button class="a${Math.ceil(3 * w.length / most)} ${w.includes(D.uid) ? 'me' : ''}" data-act="avail" data-v="${x}" title="${esc(w.map(pname).join(', '))}" aria-label="${d} ${hl(h)}: ${w.length} available">${w.length || ''}</button></td>`; }).join('')}</tr>`).join('')}</table></div>`;
 };
 
 // One week in a few lines: what got done, what's late, what's stuck. Saved every Monday 9am Singapore time.
@@ -1622,7 +1630,7 @@ document.addEventListener('change', async e => {
     if (['tm', 'jl', 'topic', 'tf', 'lang', 'set', 'cmp', 'fp', 'ul', 'since', 'ttopic'].includes(t.id)) { ui[t.id] = t.value; saveUi(); return go(); }
     if (t.id === 'hq') { ui.sq = t.value; if (location.hash === '#search') return go(); location.hash = '#search'; return; }
     if (t.id === 'bm') { ui.bm = t.value; return go(); }
-    if (t.id === 'tz') { ui.tz = +t.value; saveUi(); return go(); }
+    if (t.id === 'tz') { ui.zone = t.value; saveUi(); return go(); }
     if (t.id === 'tlang') { location.hash = `text/${t.dataset.v}/${t.value}`; return; }
     if (t.dataset.cell) { const [id, i, j] = t.dataset.cell.split(',').map(Number), s = sheetById(id); s.rows[i][j] = t.value; await saveSheet(s); return; }
     if (t.dataset.tk) { await q(sb.from('tickets').update({ [t.dataset.tk]: t.value || null }).eq('id', +t.dataset.v)); toast('Ticket updated'); return; }

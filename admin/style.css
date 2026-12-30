@@ -334,3 +334,4 @@ body.offline:has(.app)::before{content:"You are offline. What you type in a tran
   header .menu-btn,header .bell{display:none}
 }
 @media(display-mode:standalone){header{padding-top:max(12px,env(safe-area-inset-top))}}
+.av button{display:grid;place-items:center;padding:0;line-height:1;box-sizing:border-box}

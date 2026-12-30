@@ -15,7 +15,8 @@
     "check:live": "node tools/check-live.js",
     "check:tools": "node tools/check-tools.js",
     "check:publish": "node tools/check-publish.js",
-    "check:push": "node tools/check-push.mjs"
+    "check:push": "node tools/check-push.mjs",
+    "check:meet": "node tools/check-meet.js"
   },
   "devDependencies": {
     "playwright-core": "1.57.0"
