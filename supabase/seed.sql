@@ -7,13 +7,13 @@ insert into languages (code, name, rtl) values
   ('ur','Urdu',true),('uz','Uzbek',false);
 
 insert into roles (key, name) values
-  ('admin','Admin'),('head','Head of Modern Languages'),('lead','Language lead'),('translator','Translator'),
+  ('admin','Admin'),('head','Head of Modern Languages'),('ancient','Head of Ancient Languages'),('lead','Language lead'),('translator','Translator'),
   ('proofreader','Proofreader'),('researcher','Researcher'),('web','Web team'),('viewer','Viewer');
 
 insert into role_perms (role, perm)
 select 'admin', p from unnest(array['accounts','overview','assign','english','translate','proofread','publish','people','roles','languages',
   'tickets','ticketsAll','motifs','motifEdit','sheets','sheetsEdit','announce','log']) p
-union all select 'head', p from unnest(array['overview','assign','translate','proofread','people','languages','motifs','tickets','ticketsAll','sheets','sheetsEdit','announce','log']) p
+union all select r, p from unnest(array['head','ancient']) r, unnest(array['overview','assign','translate','proofread','people','languages','motifs','tickets','ticketsAll','sheets','sheetsEdit','announce','log']) p
 union all select 'lead', p from unnest(array['overview','assign','translate','proofread','tickets','sheets','sheetsEdit']) p
 union all select 'translator', p from unnest(array['translate','tickets','sheets']) p
 union all select 'proofreader', p from unnest(array['proofread','tickets']) p

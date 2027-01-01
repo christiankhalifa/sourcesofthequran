@@ -19,7 +19,7 @@ const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok
   };
   const api = async who => { const c = createClient('http://127.0.0.1:54321', KEY, { auth: { persistSession: false } }); if (who) { const r = await c.auth.signInWithPassword({ email: who + '@intertextualquran.com', password: PW }); if (r.error) throw r.error; } return c; };
   const shot = (p, n) => process.env.SHOTS && p.screenshot({ path: `${process.env.SHOTS}/${n}.png` });
-  let person, text;
+  let person, text, renamed;
   try {
     await db.query('delete from availability where user_id = $1', [ids.Bella]);
     const [bella, abd, api1, api2, anon] = await Promise.all([open('bella', 'team'), open('abd', 'team'), api('bella'), api('abd'), api()]);
@@ -82,11 +82,27 @@ const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok
     text = (await api2.from('texts').insert({ tradition: 'Extra-Biblical Jewish', title: TAG }).select('id').single()).data.id; const seg = (await api2.from('segments').insert({ text_id: text, n: 1, body: 'zz check' }).select('id').single()).data.id, parts = [{ segment_id: seg, body: 'x' }];
     await api1.rpc('claim_job', { t: text, l: 'ar' }); const r2 = await api2.rpc('save_translation', { t: text, l: 'ar', parts });
     check(/Bella is already working/.test(r2.error?.message), 'nobody can save over a text someone else has');
-    await abd.goto(BASE + '#text/' + text + '/ar'); await abd.locator('main h1').waitFor(); check(/Bella is working on this text/.test(await abd.locator('main').innerText()) && !await abd.locator('textarea[data-seg]').count(), 'their page says who has it');
+    await abd.goto(BASE + '#text/' + text + '/ar'); await abd.locator('main h1').waitFor(); check(await soon(async () => /Bella is working on this text/.test(await abd.locator('main').innerText())) && !await abd.locator('textarea[data-seg]').count(), 'their page says who has it');
     await api1.rpc('release_job', { t: text, l: 'ar' }); check(!(await api2.rpc('save_translation', { t: text, l: 'ar', parts })).error && (await one('select assignee from jobs where text_id = $1', [text])).assignee === ids.Abd, 'after it is given back, the next person to save has it');
     // ---- deleting texts
     check(/already has translations/.test((await api2.rpc('delete_text', { t: text })).error?.message) && /spreadsheet/.test((await api2.rpc('delete_text', { t: 49 })).error?.message) && !!(await api1.rpc('delete_text', { t: text })).error, 'translated texts, texts from the sheet, and other people\'s texts cannot be deleted');
     await db.query('delete from segment_translations where segment_id = $1', [seg]); check(!(await api2.rpc('delete_text', { t: text })).error && !await one('select 1 from texts where id = $1', [text]), 'a text added by mistake can be deleted');
+    // ---- a new account, then a pseudonym: the username follows the name, the password and the account stay
+    const u1 = 'zz.pseudo.' + Date.now(), nm = async t => { await abd.locator('#dlg [name=name]').fill(t); };
+    await abd.goto(BASE + '#people'); await abd.locator('main[data-page=people] h1').waitFor(); await abd.click('[data-act=addPerson]');
+    check(await abd.locator('#dlg label', { hasText: 'Head of Ancient Languages' }).count() === 1, '"Head of Ancient Languages" is in the list of roles');
+    await nm(u1.replace(/\./g, ' ')); await abd.fill('#dlg [name=email]', u1 + '@intertextualquran.com'); const pw = await abd.inputValue('#dlg [name=password]'); await abd.locator('#dlg label', { hasText: 'Head of Ancient Languages' }).locator('input').check(); await abd.locator('#dlg [name=langs][value=el]').check(); await abd.click('#dlg [value=ok]');
+    await abd.locator('#dlg textarea[name=body]').waitFor(); const wm = await abd.inputValue('#dlg textarea[name=body]');
+    check(wm.includes('Username: ' + u1 + '@') && wm.includes('Initial password: ' + pw) && wm.includes('Go to "Your account" to change your password, and download the dashboard as an app for quicker access. The Help page shows how everything works in a few minutes.\n\nSo glad to have you with us!'), 'the welcome message has Mary\'s wording'); await shot(abd, 'welcome');
+    await abd.click('#dlg [value=no]'); renamed = (await one('select id from auth.users where email = $1', [u1 + '@intertextualquran.com'])).id;
+    const anc = await api(); await anc.auth.signInWithPassword({ email: u1 + '@intertextualquran.com', password: pw });
+    check(!(await anc.from('announcements').insert({ body: TAG + ' anc' })).error && !!(await anc.rpc('usernames')).error && !!(await anc.rpc('create_account', { email: 'zz-no@intertextualquran.com', password: pw + 'x', name: 'x', roles: [], langs: [], maybe: [] })).error, 'they can do what the Head of Modern Languages can, but not manage accounts');
+    await abd.locator(`[data-act=person][data-v="${renamed}"]`).click(); await abd.locator('#dlg [name=username]').waitFor(); await nm('Zz Étoile ' + u1.slice(-6)); const u2 = await abd.inputValue('#dlg [name=username]'); await shot(abd, 'rename');
+    check(u2 === 'zz.etoile.' + u1.slice(-6), 'changing the name changes the username with it'); await abd.click('#dlg [value=ok]'); await abd.locator('#dlg textarea[name=body]').waitFor();
+    check((await abd.inputValue('#dlg textarea[name=body]')).includes(u2 + '@intertextualquran.com'), 'there is a message to tell them'); await abd.click('#dlg [value=no]');
+    const si = async u => (await (await api()).auth.signInWithPassword({ email: u + '@intertextualquran.com', password: pw })).data.user?.id;
+    check(await si(u2) === renamed && !await si(u1), 'the new username signs in to the same account with the same password, the old one does not');
+    check(/already has/.test((await api2.rpc('set_username', { person: renamed, username: 'Bella' })).error?.message) && !!(await api2.rpc('set_username', { person: renamed, username: 'a b' })).error && !!(await api1.rpc('set_username', { person: renamed, username: 'zz-x' })).error && !!(await api1.rpc('usernames')).error && !!(await anon.rpc('set_username', { person: renamed, username: 'zz-x' })).error, 'a taken or odd username is refused, and only admins can change or see them');
     // ---- removing access
     const email = 'zz-fix@intertextualquran.com'; person = (await api2.rpc('create_account', { email, password: PW + '-9', name: TAG, roles: ['translator'], langs: ['ar'], maybe: [] })).data;
     const gone = await api(); await gone.auth.signInWithPassword({ email, password: PW + '-9' }); const saw = (await gone.from('texts').select('id').limit(1)).data.length;
@@ -105,6 +121,7 @@ const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok
   finally {
     await db.query('delete from meetings where title = $1', [TAG]); await db.query("delete from announcements where body like $1", [TAG + '%']); await db.query('delete from client_errors where message like $1', ['%' + TAG + '%']);
     if (text) await db.query('delete from texts where id = $1', [text]);
+    if (renamed) { await db.query('delete from activity where actor = $1', [renamed]); await db.query('delete from auth.users where id = $1', [renamed]); }
     if (person) { await db.query('delete from activity where actor = $1', [person]); await db.query('delete from auth.users where id = $1', [person]); }
     await db.query('delete from notifications where id > $1', [mark]); await db.query('delete from activity where id > $1', [act]); await db.query('delete from availability where user_id = $1', [ids.Bella]);
     for (const r of before) await db.query('insert into availability (user_id, half) values ($1, $2)', [ids.Bella, r.half]);
