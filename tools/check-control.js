@@ -6,6 +6,7 @@ const { chromium } = require('playwright-core'), { Client } = require('pg'), { c
 const BASE = 'http://127.0.0.1:8800/admin/', API = 'http://127.0.0.1:54321', KEY = 'sb_publishable_ACJWlzQHlZjBrEguHvfOxg_3BJgxAaH', PW = 'iqp-local-only', TAG = 'zz control ' + Date.now();
 const SECRET = /^SYNC_SECRET=(.+)$/m.exec(fs.readFileSync(__dirname + '/../supabase/functions/.env', 'utf8'))[1].trim(), SHEET = process.argv[2] || __dirname + '/../final/IQP_Database (Suha).xlsx';
 const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg);
+const fetchSync = async () => { const r = await fetch(API + '/functions/v1/sync?fetch', { method: 'POST', headers: { 'x-sync-secret': SECRET }, body: '{}' }); return r.ok ? r.json() : r.status; };
 const post = async (body, secret = SECRET) => { const r = await fetch(API + '/functions/v1/sync', { method: 'POST', headers: { 'x-sync-secret': secret }, body }); return r.ok ? r.json() : r.status; };
 // the sheet with one change made to its first tab, as the file Google would send
 const sheet = fn => { if (!fn) return fs.readFileSync(SHEET);   // untouched: writing it again would lose the italics
@@ -95,6 +96,19 @@ const sheet = fn => { if (!fn) return fs.readFileSync(SHEET);   // untouched: wr
     await q("update sheet_sync_state set checked_at = now() - interval '4 hours'"); await q('select sync_watch()'); await q('select sync_watch()');
     check(await told('The spreadsheet sync has stopped%', 'team') === admins, 'if nothing comes in for three hours, admins are told once');
     await post(sheet());
+
+    // ---- reading the sheet through its link: this stands in for Google (SHEET_URL in supabase/functions/.env points at port 8899)
+    let answer = [200, fs.readFileSync(SHEET)], hits = 0; const google = require('http').createServer((_, r) => { hits++; r.writeHead(answer[0]); r.end(answer[1]); }).listen(8899);
+    try {
+      check((await fetchSync()).due === false && hits === 0, 'the sheet is not fetched when no sync is due');
+      await A.rpc('sync_now'); check((await fetchSync()).status === 'same' && hits === 1 && (await post('')).due === false, 'when one is due it is fetched and read');
+      await A.rpc('sync_now'); answer = [503, 'busy']; check(typeof await fetchSync() === 'number' && (await post('')).due === true && !(await one('select problem from sheet_sync_state')), 'a hiccup at Google is tried again, without an alarm');
+      answer = [200, '<html>Sign in</html>']; const shut = await fetchSync(); check(shut.status === 'failed' && /Anyone with the link/.test(shut.message), 'a sheet that is no longer shared is reported');
+      answer = [200, fs.readFileSync(SHEET)]; await q("delete from vault.secrets where name = 'sync'"); await A.rpc('sync_now'); await q('select sync_tick()'); await new Promise(r => setTimeout(r, 1500)); check((await post('')).due === true, 'without its key in the vault the database asks for nothing');
+      await q("select vault.create_secret($1, 'sync')", [JSON.stringify({ url: 'http://host.docker.internal:54321/functions/v1/sync', secret: SECRET })]); await q('select sync_tick()');
+      check(await until(async () => (await post('')).due === false) && !(await one('select problem from sheet_sync_state')), 'with it, the database gets the sheet synced by itself');
+      check(!!(await bella.rpc('sync_tick')).error, 'nobody can set it off from outside');
+    } finally { google.close(); google.closeAllConnections(); await q("delete from vault.secrets where name = 'sync'"); }
 
     // ---- phone
     const ph = await open('abd', 'control', { width: 390, height: 844 }); check(await ph.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'nothing runs off a phone screen');
