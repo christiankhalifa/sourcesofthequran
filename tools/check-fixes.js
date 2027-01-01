@@ -83,6 +83,8 @@ const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok
     await api1.rpc('claim_job', { t: text, l: 'ar' }); const r2 = await api2.rpc('save_translation', { t: text, l: 'ar', parts });
     check(/Bella is already working/.test(r2.error?.message), 'nobody can save over a text someone else has');
     await abd.goto(BASE + '#text/' + text + '/ar'); await abd.locator('main h1').waitFor(); check(await soon(async () => /Bella is working on this text/.test(await abd.locator('main').innerText())) && !await abd.locator('textarea[data-seg]').count(), 'their page says who has it');
+    const del = abd.locator('main [data-act=dropText]'), own = await del.count(); await abd.goto(BASE + '#text/49/ar'); await abd.locator('main h1', { hasText: (await one('select title from texts where id = 49')).title }).waitFor(); await abd.locator('#refs').waitFor();
+    check(own === 1 && await del.count() === 0, 'only texts added in the dashboard have a Delete button');
     await api1.rpc('release_job', { t: text, l: 'ar' }); check(!(await api2.rpc('save_translation', { t: text, l: 'ar', parts })).error && (await one('select assignee from jobs where text_id = $1', [text])).assignee === ids.Abd, 'after it is given back, the next person to save has it');
     // ---- deleting texts
     check(/already has translations/.test((await api2.rpc('delete_text', { t: text })).error?.message) && /spreadsheet/.test((await api2.rpc('delete_text', { t: 49 })).error?.message) && !!(await api1.rpc('delete_text', { t: text })).error, 'translated texts, texts from the sheet, and other people\'s texts cannot be deleted');

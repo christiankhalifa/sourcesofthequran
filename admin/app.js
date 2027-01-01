@@ -537,7 +537,7 @@ V.text = async (id, lang) => {
     q(sb.from('segments').select('id,n,body,label,italics').eq('text_id', id).order('n')),
     q(sb.from('segment_translations').select('*').eq('lang', lang).in('segment_id', segIds)),
     j.id ? q(sb.from('job_comments').select('*').eq('job_id', j.id).order('id')) : [],
-    q(sb.from('texts').select('fields,refs,title_italics').eq('id', id).single()),
+    q(sb.from('texts').select('fields,refs,title_italics,source_key').eq('id', id).single()),
     q(sb.from('manuscripts').select('*').eq('text_id', id)),
     q(sb.from('translation_versions').select('id,segment_id,body,author,created_at').eq('lang', lang).in('segment_id', segIds).order('id', { ascending: false })),
     q(sb.from('sheets').select('cols,rows').ilike('name', 'glossary').limit(1)),
