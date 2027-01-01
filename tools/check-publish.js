@@ -13,7 +13,7 @@ const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok
   try {
     if (!t || !w) throw Error('the texts this check uses already have Greek work');
     const before = (await anon.rpc('published_languages')).data.map(l => l.code);
-    await db.query("insert into segment_translations (segment_id, lang, body, source_body) select id, 'el', $2 || ' ' || n, body from segments where text_id = $1", [t.id, TAG]);
+    await db.query("insert into segment_translations (segment_id, lang, body, source_body) select id, 'el', $2 || ' ' || n || ' _slanted_ <i>', body from segments where text_id = $1", [t.id, TAG]);
     await db.query("insert into segment_translations (segment_id, lang, body, source_body) values ($1, 'el', $2, $3)", [w.seg, TAG + ' topic', w.body]);
     await db.query("insert into jobs (text_id, lang, status) values ($1, 'el', 'approved'), ($2, 'el', 'approved')", [t.id, w.id]);
     check(!(await pub()).texts[t.title] && !(await anon.rpc('published_languages')).data.some(l => l.code === 'el' && !before.includes('el')), 'a text that passed every check but is not published stays off the website');
@@ -28,6 +28,7 @@ const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok
     check((await page.locator('.card', { hasText: 'Bereshit Rabbah 38:13 (Extract 2)' }).first().locator('.fv').nth(1).innerText()).includes('[...] One time'), 'the site starts in English, with a language choice');
     await page.selectOption('#site-lang', 'el'); await page.locator('.fv[data-tr=el]').first().waitFor({ state: 'attached' });
     check((await page.locator('.fv[data-tr=el]').first().textContent()).startsWith(TAG + ' 1'), 'choosing the language shows the published translation in place');
+    const em = page.locator('.fv[data-tr=el] em').first(); check(await em.textContent() === 'slanted' && !(await page.locator('.fv[data-tr=el]').first().textContent()).includes('_') && !await page.locator('.fv[data-tr=el] i').count(), 'with its italics, and nothing else typed in it becomes part of the page');
     check(await page.getByText(TAG + ' topic').count() > 0, 'and the site\'s own wording in that language');
     check(await page.locator('.card .fv', { hasText: 'On the day I was guarding the gods' }).count() > 0, 'texts not published yet stay in English');
     await db.query("update jobs set status = 'outdated' where lang = 'el' and text_id = $1", [t.id]);
