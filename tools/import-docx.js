@@ -79,7 +79,7 @@ if (!file || !lang) { console.error('Usage: node tools/import-docx.js <file.docx
         const tries = [tr.body, tr.body.slice(0, -1)].map(b => sentences(b.join('\n'))), parts = tries.find(p => p.length === t.segs.length);
         if (!parts) { skip.push(`${tries[0].length} sentences, the English has ${t.segs.length}: ${t.title}`); continue; }
         for (const [i, sg] of t.segs.entries()) await db.query('insert into segment_translations (segment_id, lang, body, source_body) values ($1,$2,$3,$4)', [sg.id, lang, parts[i], sg.body]);
-        await db.query(`insert into jobs (text_id, lang, status) values ($1,$2,'translating') on conflict (text_id, lang) do update set status = 'translating' where jobs.status = 'todo'`, [t.id, lang]);
+        await db.query(`insert into jobs (text_id, lang, status, sent_at) values ($1,$2,'translating', now()) on conflict (text_id, lang) do update set status = 'translating', sent_at = coalesce(jobs.sent_at, now()) where jobs.status = 'todo'`, [t.id, lang]);
         done.push(t.title);
       }
     }
@@ -97,7 +97,7 @@ if (!file || !lang) { console.error('Usage: node tools/import-docx.js <file.docx
       if ((await q('select 1 from segment_translations st join segments s on s.id = st.segment_id where s.text_id = $1 and st.lang = $2 limit 1', [t.id, lang])).length) { skip.push(`already has a translation: ${t.title}`); continue; }
       if (parts.length !== segs.length) { skip.push(`${parts.length} sentences, the English has ${segs.length}: ${t.title}`); continue; }
       for (const [i, s] of segs.entries()) await db.query('insert into segment_translations (segment_id, lang, body, source_body) values ($1,$2,$3,$4)', [s.id, lang, parts[i], s.body]);
-      await db.query(`insert into jobs (text_id, lang, status) values ($1,$2,'translating') on conflict (text_id, lang) do update set status = 'translating' where jobs.status = 'todo'`, [t.id, lang]);
+      await db.query(`insert into jobs (text_id, lang, status, sent_at) values ($1,$2,'translating', now()) on conflict (text_id, lang) do update set status = 'translating', sent_at = coalesce(jobs.sent_at, now()) where jobs.status = 'todo'`, [t.id, lang]);
       done.push(t.title);
     }
     await db.query(write ? 'commit' : 'rollback');

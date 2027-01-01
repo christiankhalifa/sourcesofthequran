@@ -18,7 +18,8 @@
     "check:push": "node tools/check-push.mjs",
     "check:meet": "node tools/check-meet.js",
     "check:polls": "node tools/check-polls.js",
-    "check:fixes": "node tools/check-fixes.js"
+    "check:fixes": "node tools/check-fixes.js",
+    "check:control": "node tools/check-control.js"
   },
   "devDependencies": {
     "playwright-core": "1.57.0"

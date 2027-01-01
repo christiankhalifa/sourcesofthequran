@@ -406,3 +406,7 @@ additional_redirect_urls = ["https://intertextualquran.com/admin/"]
 [functions.push]
 # Called by the database with its own shared secret, not with a signed-in person.
 verify_jwt = false
+
+[functions.sync]
+# Called by a Google script with its own shared secret, not with a signed-in person.
+verify_jwt = false

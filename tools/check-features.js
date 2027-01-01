@@ -52,7 +52,7 @@ const check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg
     check(await p.locator('main .note', { hasText: 'finding the Arabic manuscript' }).count() === 1, 'a waiting set says what it is waiting for');
     await btn(p, 'Add text'); await p.selectOption('dialog [name=t]', String(A.id)); await save(p);
     await btn(p, 'Edit'); await p.selectOption('dialog [name=status]', 'sent'); await save(p);
-    check((await one(`select count(*)::int n from announcements where body like '%Set 4%'`)).n === 1, 'sending a set posts an announcement');
+    check((await one(`select count(*)::int n from notifications n join profiles p on p.id = n.user_id where p.name = 'Bella' and n.body like '%is ready to translate into Arabic'`)).n === 1, 'sending a set sends its texts out and tells the translators');
     await p.context().close();
     p = await as('bella');
     await open(p, 'translate');
@@ -62,7 +62,8 @@ const check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg
     await redraw(p, () => p.selectOption('#set', ''));
 
     // 4. website wording through the workflow
-    await open(p, `text/${B.id}/ar`);
+    await db.query("insert into jobs (text_id, lang, sent_at) values ($1, 'ar', now()) on conflict (text_id, lang) do update set sent_at = now()", [B.id]);
+    await open(p, 'translate'); await p.reload(); await p.locator('main h1').waitFor(); await open(p, `text/${B.id}/ar`);
     check(await p.locator('.seg .pill', { hasText: /^Focus point title$/ }).count() === 1, 'website wording shows where each piece appears');
     const boxes = p.locator('textarea[data-seg]'), n = await boxes.count();
     for (let i = 0; i < n; i++) await boxes.nth(i).fill('نص تجريبي ' + (i + 1));
@@ -81,6 +82,8 @@ const check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + msg
 
     // 3. main and possible languages
     const bob = await api('bob');
+    await db.query("insert into jobs (text_id, lang, sent_at) values ($1, 'fr', now()) on conflict (text_id, lang) do update set sent_at = now()", [A.id]);   // sent out, as an organiser would
+    await db.query("insert into jobs (text_id, lang, sent_at) values ($1, 'ru', now()) on conflict (text_id, lang) do update set sent_at = now()", [A.id]);   // sent out, as an organiser would
     const fr = await bob.rpc('save_translation', { t: A.id, l: 'fr', parts: [] }), ru = await bob.rpc('save_translation', { t: A.id, l: 'ru', parts: [] });
     check(!!fr.error && !ru.error, 'Bob translates Russian, but not French while it is only "possibly"');
     p = await as('abd'); await open(p, 'people');

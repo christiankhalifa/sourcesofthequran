@@ -81,6 +81,7 @@ const refused = async (p, msg) => { const { data, error } = await p; check(!!err
     // ---------- checks have to be by someone else ----------
     const a = await make('a', ['translator', 'proofreader'], [L]), c = await make('c', ['translator', 'proofreader'], [L]);
     const must = async p => { const { data, error } = await p; if (error) throw error; return data; };
+    await db.query("insert into jobs (text_id, lang, sent_at) values ($1, $2, now()) on conflict (text_id, lang) do update set sent_at = now()", [text, L]);   // sent out, as an organiser would
     await must(a.rpc('save_translation', { t: text, l: L, parts }));
     await must(c.rpc('submit_job', { t: text, l: L }));
     const j = +(await one('select id from jobs where text_id = $1 and lang = $2', [text, L])).id;

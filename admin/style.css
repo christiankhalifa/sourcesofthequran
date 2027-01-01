@@ -357,3 +357,5 @@ html{-webkit-tap-highlight-color:transparent}button,a,summary,select,label{touch
 @media(max-width:640px){.card:has(>#week){padding-left:10px;padding-right:10px}.av.week th:first-child{width:44px;font-size:12px;padding:0 4px 0 0}.av.week button{height:24px}}
 .card:has(>#week){overflow:visible}.av button{min-height:0}
 @media(max-width:640px){.av.week button{height:28px}.poll button{height:34px}}
+.sendbar{position:sticky;top:0;z-index:5;background:var(--card);padding:8px 0;flex-wrap:nowrap}@media(max-width:1024px){.sendbar{top:58px}}
+.card:has(>.sendbar){overflow:visible}

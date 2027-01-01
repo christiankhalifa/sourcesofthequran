@@ -18,6 +18,7 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
     join focus_point_texts l on l.text_id = t.id join focus_points f on f.id = l.focus_point_id join topics tp on tp.id = f.topic_id
     where tp.subtopic ilike '%sheba%' and not exists (select 1 from jobs j where j.text_id = t.id and j.lang = 'ar') group by t.id order by count(s.*) limit 1`);
   check(!!T, `test text: ${T && T.title} (${T && T.segs} sections)`);
+  await db.query("insert into jobs (text_id, lang, sent_at) values ($1, 'ar', now())", [T.id]);   // sent out, as an organiser would
   const status = async () => (await one(`select status from jobs where text_id = $1 and lang = 'ar'`, [T.id]))?.status;
 
   const browser = await chromium.launch({ channel: 'chrome' });
@@ -99,6 +100,7 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
     await p.fill('dialog [name=body]', src.replace(/\.$/, '') + ' again.');
     await p.locator('dialog button[value=ok]').click(); await p.locator('dialog').waitFor({ state: 'hidden' });
     const T2 = await one(`select id from texts where title = 'Check: overlapping text'`);
+    await db.query("insert into jobs (text_id, lang, sent_at) values ($1, 'ar', now())", [T2.id]);
     await p.context().close();
 
     p = await as('bella');
@@ -119,7 +121,7 @@ const check = (ok, msg) => { (ok ? out : fail).push((ok ? 'ok   ' : 'FAIL ') + m
     await p.context().close();
 
     p = await as('mary');
-    await open(p, 'tracker'); await p.selectOption('#tm', 'full');
+    await open(p, 'tracker'); await p.selectOption('#tm', 'full'); await p.locator('.grid td.g-done').first().waitFor().catch(() => { });
     check(await p.locator('.grid td.g-done').count() > 0, 'tracker full view shows initials (' + await p.locator('.grid td.g-done').count() + ' filled cells)');
     await open(p, 'sheets'); const cell = p.locator('[data-cell]').first(); await cell.fill('Arabic*'); await cell.press('Tab'); await p.waitForTimeout(400);
     check((await one(`select rows->0->>0 v from sheets order by position limit 1`)).v === 'Arabic*', 'sheet cell saved');
