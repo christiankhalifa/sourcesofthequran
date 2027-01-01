@@ -13,13 +13,30 @@ const clean = v => String(v ?? '').trim();
 const segment = text => clean(text).split(/\n\s*\n|\r?\n/).flatMap(p =>
   p.trim().split(/(?<=[.!?…][”’"')\]]*)\s+(?=[“‘"'(\[A-Z0-9])/)).map(s => s.trim()).filter(Boolean);
 
-// Italics in a cell, as [from, to] ranges into the cell's trimmed text. Only rich-text runs count, the way
-// Tom marks book titles; a cell set in italics as a whole has none in this sheet.
+// Cells set in italics as a whole. The library reads words in italics but not the style of a cell, so that comes from
+// the file itself. Gives, per tab, a function from a cell's address to true or false.
+function italicCells(wb) {
+  const file = n => { const c = wb.files?.[n]?.content; return c ? new TextDecoder().decode(Uint8Array.from(c)) : ''; };
+  const all = (s, re) => [...s.matchAll(re)], attr = (s, n) => (s.match(new RegExp(`\\s${n}="([^"]*)"`)) || [])[1];
+  const block = (s, n) => (s.match(new RegExp(`<${n}[ >][\\s\\S]*?</${n}>`)) || [''])[0], styles = file('xl/styles.xml');
+  const fonts = all(block(styles, 'fonts'), /<font\s*\/>|<font[ >][\s\S]*?<\/font>/g).map(m => ITALIC.test(m[0]));
+  const xfs = all(block(styles, 'cellXfs'), /<xf\s[^>]*>/g).map(m => !!fonts[+attr(m[0], 'fontId')]);
+  const rels = Object.fromEntries(all(file('xl/_rels/workbook.xml.rels'), /<Relationship\s[^>]*>/g).map(m => [attr(m[0], 'Id'), attr(m[0], 'Target')]));
+  return all(block(file('xl/workbook.xml'), 'sheets'), /<sheet\s[^>]*>/g).map(m => {
+    const target = rels[attr(m[0], 'r:id')] || '', cells = new Set();
+    for (const [, c] of all(file(target.startsWith('/') ? target.slice(1) : 'xl/' + target), /<c(\s[^>]*)>/g)) if (xfs[+attr(c, 's')]) cells.add(attr(c, 'r'));
+    return a => cells.has(a);
+  });
+}
+// Italics in a cell, as [from, to] ranges into the cell's trimmed text.
+const ITALIC = /<i(\s+val="(1|true)")?\s*\/>/;
 const XML = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
-function italicsOf(cell) {
-  if (!cell || !cell.r) return [];
+function italicsOf(cell, whole) {
+  if (!cell) return [];
+  const len = clean(cell.w ?? cell.v).length;
+  if (!/<r>/.test(cell.r || '')) return whole && len ? [[0, len]] : [];
   const runs = [...String(cell.r).matchAll(/<r>([\s\S]*?)<\/r>/g)].map(([, r]) => {
-    const pr = (r.match(/<rPr>[\s\S]*?<\/rPr>/) || [''])[0], i = /<i(\s+val="(1|true)")?\s*\/>/.test(pr);
+    const pr = (r.match(/<rPr>[\s\S]*?<\/rPr>/) || [''])[0], i = pr ? ITALIC.test(pr) : !!whole;   // words without a style of their own take the cell's
     const t = [...r.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => m[1]).join('').replace(/&(amp|lt|gt|quot|apos);/g, (_, k) => XML[k]);
     return { t, i };
   });
@@ -89,6 +106,8 @@ export function selfTest() {
   if (JSON.stringify(sectionsOf('Apocalypse of Abraham 6. Then Gen 1.', it).map(x => x.italics)) !== '[[[0,21]],[[5,8]]]') throw Error('sectionsOf: ' + JSON.stringify(sectionsOf('Apocalypse of Abraham 6. Then Gen 1.', it)));
   for (const [t, n] of [['The she called Adam.', 1], ['He went to to the city.', 1], ['He said [to him: "go".', 1], ['A fine (and whole) “sentence” that that works.', 0]])
     if (slips(t).length !== n) throw Error(`slips("${t}") = ${JSON.stringify(slips(t))}`);
+  if (JSON.stringify(italicsOf({ v: ' Jubilees ', r: '<t>Jubilees</t>' }, true)) !== '[[0,8]]' || italicsOf({ v: 'Jubilees' }).length) throw Error('italicsOf: a cell in italics as a whole');
+  if (JSON.stringify(italicsOf({ v: 'Jubilees 3', r: '<r><t>Jubilees</t></r><r><rPr><b/></rPr><t> 3</t></r>' }, true)) !== '[[0,8]]') throw Error('italicsOf: words that take the style of the cell');
   if (italicsOf({ v: 'x', r: '<r><rPr><i/></rPr><t>y</t></r>' }).length) throw Error('italicsOf should give up when the runs do not match');
   for (const [o, nw, want] of [
     ['abc', 'abc', [0, 1, 2]], ['abc', 'axc', [0, 1, 2]], ['ab', 'abc', [0, 1, -1]], ['abc', 'bc', [1, 2]],
@@ -100,7 +119,7 @@ export function selfTest() {
 
 // ---------- read the spreadsheet into one model ----------
 export function readModel(XLSX, bytes, trackerBytes) {
-  const wb = XLSX.read(bytes, { type: 'array', cellDates: false });
+  const wb = XLSX.read(bytes, { type: 'array', cellDates: false, bookFiles: true }), slanted = italicCells(wb);
   const topics = new Map(), fps = new Map(), texts = new Map(), links = new Map(), variants = [], issues = new Map();
   const addFp = (topic, sub, focus, long = '', quran_refs = '', quran_units = '') => {
     const tk = topic + '|' + sub, fk = tk + '|' + focus;
@@ -114,7 +133,8 @@ export function readModel(XLSX, bytes, trackerBytes) {
   for (const sheetName of wb.SheetNames.filter(n => !/unchecked/i.test(n))) {
   const ws = wb.Sheets[sheetName], range = XLSX.utils.decode_range(ws['!ref'] || 'A1'), col = {};
   for (let c = range.s.c; c <= range.e.c; c++) { const h = ws[XLSX.utils.encode_cell({ r: range.s.r, c })]; if (h) col[clean(h.v)] = c; }
-  const cellOf = (r, name) => col[name] == null ? null : ws[XLSX.utils.encode_cell({ r: r.__rowNum__, c: col[name] })];
+  const inItalics = slanted[wb.SheetNames.indexOf(sheetName)];
+  const italicsIn = (r, name) => { if (col[name] == null) return []; const a = XLSX.utils.encode_cell({ r: r.__rowNum__, c: col[name] }); return italicsOf(ws[a], inItalics?.(a)); };
   for (const r of XLSX.utils.sheet_to_json(ws, { defval: '', raw: false })) {
     // Bible rows have no antecedent title; their reference is the title. Their verses come from
     // each language's own Bible version, so they have no source text to translate.
@@ -129,11 +149,11 @@ export function readModel(XLSX, bytes, trackerBytes) {
     // A text used under several focus points is one text. Its rows sometimes carry slightly different or
     // empty copies of the source; the fullest copy is used and the others are listed so Mary can align them.
     const source = clean(r['Source Text']);
-    const x = texts.get(xk) || texts.set(xk, { key: xk, tradition, title, source: '', copies: new Set(), fields: {}, date: '', titleIt: clean(r['Antecedent']) ? italicsOf(cellOf(r, 'Antecedent')) : [], it: [] }).get(xk);
+    const x = texts.get(xk) || texts.set(xk, { key: xk, tradition, title, source: '', copies: new Set(), fields: {}, date: '', titleIt: clean(r['Antecedent']) ? italicsIn(r, 'Antecedent') : [], it: [] }).get(xk);
     if (source) x.copies.add(source);
     if (source.length > x.source.length) {
       x.source = source;
-      x.it = italicsOf(cellOf(r, 'Source Text'));
+      x.it = italicsIn(r, 'Source Text');
       x.fields = Object.fromEntries(Object.entries(r).filter(([k, v]) => !k.startsWith('__EMPTY') && !OWN.includes(k) && !PER_USE.includes(k) && clean(v)).map(([k, v]) => [k.trim(), clean(v)]));
     }
     x.date = x.date || clean(r['Presumed Composition Date']);

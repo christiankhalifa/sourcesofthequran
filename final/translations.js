@@ -18,19 +18,21 @@
   if (!lang) return;
 
   let pub; try { pub = await call('published', { l: lang.code }); } catch { return; }
+  // _word_ in a translation is italic, as in the dashboard
+  const MARK = /_(?=\S)([^_\n]*[^_\s])_/g, safe = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
   const dir = lang.rtl ? 'rtl' : 'ltr';
   function apply(root) {
     for (const card of root.querySelectorAll('.card')) {
       const body = pub.texts[card.querySelector('.card-title')?.textContent.trim()];
       const field = body && [...card.querySelectorAll('.field')].find(f => f.querySelector('.fk')?.textContent.trim() === 'Source Text');
       const v = field?.querySelector('.fv');
-      if (v && !v.dataset.tr) { v.dataset.tr = lang.code; v.textContent = body; v.dir = dir; v.lang = lang.code; if (lang.rtl) v.style.textAlign = 'right'; }
+      if (v && !v.dataset.tr) { v.dataset.tr = lang.code; v.innerHTML = safe(body).replace(MARK, '<em class="it">$1</em>'); v.dir = dir; v.lang = lang.code; if (lang.rtl) v.style.textAlign = 'right'; }
     }
     // the site's own wording: any piece of text that is exactly a published English piece
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let n; (n = walk.nextNode());) {
       const en = n.data.trim(), tr = en && pub.wording[en];
-      if (tr && !n.parentElement.closest('[data-tr], script, style')) { n.data = n.data.replace(en, tr); n.parentElement.dir = 'auto'; }
+      if (tr && !n.parentElement.closest('[data-tr], script, style')) { n.data = n.data.replace(en, () => tr.replace(MARK, '$1')); n.parentElement.dir = 'auto'; }
     }
   }
   // The site redraws its pages itself; translate each time it does.
