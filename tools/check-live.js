@@ -25,6 +25,7 @@ const soon = async (fn, ms = 10000) => { for (const end = Date.now() + ms; Date.
     check(await soon(() => mary.locator('#online .avatar[title="Bella"]').count()), 'Mary sees that Bella is online');
     await mary.evaluate(() => { window.__same = true; });
     const started = Date.now();
+    await db.query("insert into jobs (text_id, lang, sent_at) values ($1, 'ar', now()) on conflict (text_id, lang) do update set sent_at = now()", [+t]);   // sent out, as an organiser would
     const r = await bellaApi.rpc('save_translation', { t: +t, l: 'ar', parts: [{ segment_id: +seg.id, body: TAG }] }); if (r.error) throw r.error;
     const showed = await soon(async () => (await mary.locator('#recent').innerText()).includes('started translating'));
     check(showed, `Bella starts a translation and Mary's Overview shows it by itself (${((Date.now() - started) / 1000).toFixed(1)} s)`);

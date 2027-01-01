@@ -80,6 +80,7 @@ const out = [], fail = [], check = (ok, msg) => (ok ? out : fail).push((ok ? 'ok
     await api1.from('announcements').delete().eq('id', an); check(!!await one('select 1 from announcements where id = $1', [an]) && !!(await api2.from('announcements').update({ author: ids.Bella }).eq('id', an)).error, 'a translator cannot remove it, and nobody can change who posted it');
     // ---- one translator per text
     text = (await api2.from('texts').insert({ tradition: 'Extra-Biblical Jewish', title: TAG }).select('id').single()).data.id; const seg = (await api2.from('segments').insert({ text_id: text, n: 1, body: 'zz check' }).select('id').single()).data.id, parts = [{ segment_id: seg, body: 'x' }];
+    await db.query("insert into jobs (text_id, lang, sent_at) values ($1, 'ar', now()) on conflict (text_id, lang) do update set sent_at = now()", [text]);   // sent out, as an organiser would
     await api1.rpc('claim_job', { t: text, l: 'ar' }); const r2 = await api2.rpc('save_translation', { t: text, l: 'ar', parts });
     check(/Bella is already working/.test(r2.error?.message), 'nobody can save over a text someone else has');
     await abd.goto(BASE + '#text/' + text + '/ar'); await abd.locator('main h1').waitFor(); check(await soon(async () => /Bella is working on this text/.test(await abd.locator('main').innerText())) && !await abd.locator('textarea[data-seg]').count(), 'their page says who has it');

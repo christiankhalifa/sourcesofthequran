@@ -30,6 +30,7 @@ if (totp('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 59000) !== '287082') throw Error('t
   try {
     // ---------- versions ----------
     const bella = await api('bella'), parts = v => segs.map((s, i) => ({ segment_id: +s.id, body: `${v} ${i}` }));
+    await db.query("insert into jobs (text_id, lang, sent_at) values ($1, 'ar', now()) on conflict (text_id, lang) do update set sent_at = now()", [t]);   // sent out, as an organiser would
     await ok(bella.rpc('save_translation', { t, l: 'ar', parts: parts(TAG + 'a') }));
     await ok(bella.rpc('save_translation', { t, l: 'ar', parts: [{ segment_id: +segs[0].id, body: TAG + 'b 0' }, { segment_id: +segs[1].id, body: TAG + 'a 1' }] }));
     const vs = (await db.query('select segment_id, body from translation_versions where segment_id = any($1) and lang = $2 order by id', [segs.map(s => s.id), 'ar'])).rows;

@@ -66,7 +66,7 @@ async function load() {
   if (aal.nextLevel === 'aal2' && aal.currentLevel !== 'aal2') return { need2: factors.totp.filter(x => x.status === 'verified') };
   const [langs, roles, rolePerms, profiles, userRoles, userLangs, topics, fps, texts, segs, links, jobs, notes, settings, away, prayer, wrote] = await Promise.all([
     all('languages'), all('roles'), all('role_perms'), all('profiles'), all('user_roles'), all('user_langs'), all('topics'),
-    all('focus_points'), all('texts', 'id,kind,tradition,title,version,composed_label,composed_year'), all('segments', 'id,text_id,n'), all('focus_point_texts', 'focus_point_id,text_id,seg_from,seg_to,position'),
+    all('focus_points'), all('texts', 'id,kind,tradition,title,version,composed_label,composed_year,created_at,left_sheet_at'), all('segments', 'id,text_id,n'), all('focus_point_texts', 'focus_point_id,text_id,seg_from,seg_to,position'),
     all('jobs'), q(sb.from('notifications').select('*').eq('user_id', uid).order('id', { ascending: false }).limit(200)), all('settings'), all('away'), all('prayer'), q(sb.rpc('my_written_jobs'))]);
   const myRoles = userRoles.filter(r => r.user_id === uid).map(r => r.role);
   const d = {
@@ -177,7 +177,7 @@ function queue(kind) {
   const out = [];
   for (const t of D.translatable) for (const l of D.myLangs) {
     const j = jobOf(t.id, l), s = j.status;
-    if (kind === 'translate' && ['outdated', 'translating', 'todo'].includes(s) && (!j.assignee || j.assignee === D.uid)
+    if (kind === 'translate' && j.sent_at && ['outdated', 'translating', 'todo'].includes(s) && (!j.assignee || j.assignee === D.uid)
       || kind === 'proofread' && ['pr1', 'pr2', 'web1', 'web2'].includes(s) && !proofBlock(j)
       || kind === 'publish' && s === 'approved') out.push({ t, l, j });
   }
@@ -189,6 +189,7 @@ function queue(kind) {
 // ---------- pages ----------
 const PAGES = {
   overview: ['Overview', () => can('overview')],
+  control: ['Control room', () => can('accounts')],
   mine: ['My work', () => D.myRoles.length > 0],
   tracker: ['Translation tracker', () => can('overview') || can('translate') || can('proofread')],
   texts: ['Texts', () => can('english') || can('overview')],
@@ -298,6 +299,7 @@ const ICONS = {
   sets: '<path d="m12 2 10 5-10 5L2 7z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/>',
   bibles: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2zM22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
   mine: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  control: '<path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/>',
   sheet: '<path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>',
   map: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/>',
   timeline: '<path d="M3 12h18M7 12V7M12 12v6M17 12V5"/><circle cx="7" cy="6" r="1.5"/><circle cx="12" cy="19" r="1.5"/><circle cx="17" cy="4" r="1.5"/>',
@@ -473,7 +475,7 @@ V.translate = async () => {
   const set = open.find(s => String(s.id) === String(ui.set)), inSet = set && new Set(items.filter(i => i.set_id === set.id).map(i => i.text_id));
   return head('Translate', 'Texts waiting for you in your languages. Anything assigned to you or where the English changed comes first.') +
     (open.length ? `<div class="row" style="margin-bottom:14px"><label>Set <select id="set"><option value="">All texts</option>${open.map(s => `<option value="${s.id}" ${s === set ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label></div>` : '') +
-    jobTable(queue('translate').filter(x => !inSet || inSet.has(x.t.id)), 'Translate', set ? 'Nothing left to translate in this set.' : 'Nothing to translate right now.') + taken();
+    jobTable(queue('translate').filter(x => !inSet || inSet.has(x.t.id)), 'Translate', set ? 'Nothing left to translate in this set.' : 'Nothing has been sent out to you yet. You get a notification when there is something to translate.') + taken();
 };
 function taken() {
   const js = D.jobs.filter(j => WORK.includes(j.status) && j.assignee && j.assignee !== D.uid && D.myLangs.includes(j.lang) && D.text[j.text_id]);
@@ -548,7 +550,8 @@ V.text = async (id, lang) => {
   const rp = Object.fromEntries(reps.map(r => [r.segment_id, r])), other = Object.fromEntries(cmp.map(c => [c.segment_id, c.body]));
   const tr = Object.fromEntries(trs.map(x => [x.segment_id, x]));
   const other1 = j.assignee && j.assignee !== D.uid && WORK.includes(j.status);
-  const editing = can('translate') && mine && WORK.includes(j.status) && !other1;
+  const held = can('translate') && mine && !j.sent_at && !can('assign') && WORK.includes(j.status);   // not sent out yet
+  const editing = can('translate') && mine && WORK.includes(j.status) && !other1 && !held;
   const checking = can('proofread') && mine && ['pr1', 'pr2', 'web1', 'web2'].includes(j.status), block = checking ? proofBlock(j) : '';
   const sorts = mine && (can('translate') || can('proofread'));
   const rtl = D.lang[lang].rtl ? 'rtl' : '';
@@ -569,6 +572,7 @@ V.text = async (id, lang) => {
     ${mss.length ? `<p style="margin-top:12px"><b>Manuscripts:</b> ${mss.map(m => `${esc(m.name)}${m.shelf_mark ? ' (' + esc(m.shelf_mark) + ')' : ''} <span class="pill ${m.dating === 'needs' ? 's-outdated' : ''}">${DATING[m.dating]}</span>${m.translate_this ? ' <span class="pill s-live">We translate this one</span>' : ''}`).join(' · ')} <a href="#manuscripts">All manuscripts</a></p>` : ''}</div>`}
     ${j.status === 'outdated' ? '<div class="note"><b>The English changed after this was translated.</b> The sections that changed show the old English above the translation.</div>' : ''}
     ${block ? `<div class="note">${block}</div>` : ''}
+    ${held ? '<div class="note"><b>This text has not been sent out yet.</b> You can read it, and you get a notification when it is ready to translate.</div>' : ''}
     ${other1 && can('translate') && mine ? `<div class="note"><b>${esc(pname(j.assignee))} is working on this text.</b> So nobody overwrites their work, only they can type here. An organiser can give it to someone else.</div>` : ''}
     ${editing && inExcel(j) ? '<div class="note"><b>The old Excel says this was already translated.</b> Look for that translation first, then paste it in here instead of translating it again.</div>' : ''}
     ${editing && segs.length ? `<div class="row" style="margin-bottom:14px">${j.assignee === D.uid ? `<span class="pill s-live">Yours</span><button class="btn" data-act="release" data-v="${t.id}" data-l="${lang}">Give it back</button>` : claimBtn(j) + '<span class="mute">It also becomes yours when you save your first section.</span>'}</div>` : ''}
@@ -902,8 +906,55 @@ V.sheet = async () => {
   const edits = await q(sb.from('english_edits').select('*').order('id', { ascending: false }).limit(300)), r = D.sheetReport, E = can('english');
   return head('Sheet check', 'What to fix in the spreadsheet, and what was changed here that the spreadsheet does not have yet.') +
     `<div class="card scroll"><div class="row between"><h2>To fix in the spreadsheet ${r ? `<span class="mute">${r.items.length}</span>` : ''}</h2>${r?.items.length ? '<button class="btn" data-act="sheetCsv">Download the list for Excel</button>' : ''}</div>${!r ? '<p class="mute">This fills in the next time the spreadsheet is brought in.</p>' : `<p class="mute">From the spreadsheet brought in on ${new Date(r.at).toLocaleString()}.</p>${r.items.length ? `<div class="row" style="margin-bottom:10px">${[['no source text', 'No source text'], ['no composition date', 'No date'], ['quotation mark', 'Quotation marks'], ['bracket', 'Brackets'], ['different copies', 'Rows differ'], ['probably', 'Likely typos']].map(([k, l]) => [k, l, r.items.filter(x => x.problem.toLowerCase().includes(k)).length]).filter(x => x[2]).map(([k, l, n]) => `<button class="chip" data-act="fillq" data-v="${k}">${l} <b>${n}</b></button>`).join('')}<button class="chip" data-act="fillq" data-v="">All</button></div><input type="text" id="q" placeholder="Search" aria-label="Search the list" style="margin-bottom:10px"><table><tr><th>Sheet</th><th>Cell</th><th>Text</th><th>What to look at</th></tr>${r.items.map(x => `<tr data-s="${esc((x.sheet + ' ' + x.title + ' ' + x.problem).toLowerCase())}"><td>${esc(x.sheet)}</td><td><b>${esc(x.cell)}</b></td><td>${esc(x.title)}</td><td>${esc(x.problem)}</td></tr>`).join('')}</table>` : '<p>Nothing to fix. 🎉</p>'}`}</div>
-    <div class="card scroll"><h2>English changed in the dashboard <span class="mute">${edits.filter(e => !e.copied).length} not copied yet</span></h2><p class="mute">The spreadsheet stays the master copy. Copy each change into it, then tick it off, or the next import will put the old English back.</p>
+    <div class="card scroll"><h2>English changed in the dashboard <span class="mute">${edits.filter(e => !e.copied).length} not copied yet</span></h2><p class="mute">The spreadsheet stays the master copy. Copy each change into it, then tick it off, because the sync leaves a text changed here alone until every change to it is ticked.</p>
     ${edits.length ? `<table><tr><th>Text</th><th>Section</th><th>Change</th><th>Who</th><th>Copied</th></tr>${edits.map(e => `<tr class="${e.copied ? 'mute' : ''}"><td><a href="#text/${e.text_id}/${D.myLangs[0] || 'ar'}">${esc(D.text[e.text_id]?.title || 'A deleted text')}</a></td><td>${e.n}</td><td>${e.old_body == null ? '<b>Added:</b> ' + esc(e.new_body) : e.new_body == null ? '<b>Removed:</b> ' + esc(e.old_body) : diff(e.old_body, e.new_body)}</td><td>${esc(pname(e.author))}<br><span class="mute">${new Date(e.created_at).toLocaleDateString('en-GB', DMY)}</span></td><td class="center"><input type="checkbox" data-copied="${e.id}" ${e.copied ? 'checked' : ''} ${E ? '' : 'disabled'} aria-label="Copied into the spreadsheet"></td></tr>`).join('')}</table>` : '<p class="mute">Nobody has changed the English here.</p>'}</div>`;
+};
+// ---------- the control room: what came in from the spreadsheet, what goes out, and who has what ----------
+const PICK = new Set();   // texts ticked to be sent out; kept while the page refreshes
+const translatorsOf = l => D.profiles.filter(p => D.userLangs.some(x => x.user_id === p.id && x.lang === l && x.level === 'main') && hasPerm(p.id, 'translate'));
+const hasPerm = (u, perm) => D.userRoles.some(r => r.user_id === u && D.rolePerms.some(p => p.role === r.role && p.perm === perm));
+const nOf = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
+const agoText = t => { const m = Math.round((Date.now() - new Date(t)) / 6e4); return m < 1 ? 'just now' : m < 60 ? nOf(m, 'minute') + ' ago' : m < 1440 ? nOf(Math.round(m / 60), 'hour') + ' ago' : 'on ' + new Date(t).toLocaleString(); };
+// Who could do the next check on this text: not its translator, and not whoever did the check before.
+const canCheck = j => D.profiles.filter(p => hasPerm(p.id, 'proofread') && p.id !== j.translated_by && !(j.status === 'pr2' && p.id === j.p1) && !(j.status === 'web2' && p.id === j.w1) && D.userLangs.some(x => x.user_id === p.id && x.lang === j.lang && x.level === 'main'));
+const pickLabel = () => { const b = $('#sendout'); if (b) { b.disabled = !PICK.size; b.textContent = PICK.size ? `Send out ${nOf(PICK.size, 'text')}` : 'Send out'; } };
+V.control = async () => {
+  const [state, syncs] = await Promise.all([q(sb.from('sheet_sync_state').select('*').maybeSingle()), q(sb.from('sheet_syncs').select('*').order('id', { ascending: false }).limit(20))]);
+  // 1. the spreadsheet
+  const st = state || {}, CH = [['added', 'new text'], ['changed', 'text with changed English', 'texts with changed English'], ['renamed', 'renamed text'], ['gone', 'text no longer in the sheet', 'texts no longer in the sheet'], ['back', 'text back in the sheet', 'texts back in the sheet'], ['kept_edits', 'text left alone, because its English was edited here', 'texts left alone, because their English was edited here'], ['fps_new', 'new focus point'], ['fps_gone', 'focus point removed', 'focus points removed']];
+  const item = x => typeof x === 'string' ? esc(x) : D.text[x.id] ? `<a href="#text/${x.id}/${D.myLangs[0] || 'ar'}">${esc(x.title)}</a>${x.was ? ` <span class="mute">(was ${esc(x.was)})</span>` : ''}` : esc(x.title);
+  const sync = s => { const parts = CH.filter(([k]) => s.changes[k]?.length); return `<details class="comment"><summary><span class="pill ${s.status === 'ok' ? 's-live' : 's-outdated'}">${{ ok: 'Loaded', held: 'Stopped', failed: 'Failed' }[s.status]}</span> ${new Date(s.at).toLocaleString()} · ${esc(s.message) || parts.map(([k, a, b]) => nOf(s.changes[k].length, a, b)).join(', ')}</summary>${parts.map(([k, a, b]) => `<p><b>${nOf(s.changes[k].length, a, b)}</b><br>${s.changes[k].map(item).join('<br>')}</p>`).join('') || '<p class="mute">Nothing was loaded.</p>'}</details>`; };
+  const off = st.checked_at && Date.now() - new Date(st.checked_at) > 3 * 36e5;
+  const sheet = `<div class="card"><div class="row between"><h2>From the spreadsheet</h2><button class="btn" data-act="syncNow" ${st.wanted_at || !st.checked_at ? 'disabled' : ''}>${st.wanted_at ? 'Syncing, about a minute' : 'Sync now'}</button></div>
+    ${!st.checked_at ? '<p class="mute">The automatic sync is not connected yet.</p>' : `<p class="mute">Read every hour. Last time: ${agoText(st.checked_at)}.</p>`}
+    ${off ? '<div class="note"><b>The sync has stopped.</b> The spreadsheet has not been read for more than three hours, so new texts are not coming in.</div>' : ''}
+    ${st.problem ? `<div class="note"><b>The spreadsheet was not loaded.</b> ${esc(st.problem)} Nothing here was changed.${syncs[0]?.status === 'held' ? '<br>If this is right, load it anyway. If not, fix the sheet and it loads by itself.<br><button class="btn" data-act="syncAnyway" style="margin-top:8px">Load it anyway</button>' : ''}</div>` : ''}
+    ${syncs.slice(0, 4).map(sync).join('') + (syncs.length > 4 ? `<details class="comment"><summary>Earlier</summary>${syncs.slice(4).map(sync).join('')}</details>` : '') || '<p class="mute">Nothing has changed in the spreadsheet since the sync was connected.</p>'}</div>`;
+  // 2. waiting to be sent out
+  const teams = D.langs.filter(l => translatorsOf(l.code).some(p => !hasPerm(p.id, 'accounts'))), lang = D.lang[ui.cl] ? ui.cl : (teams[0] || D.langs[0]).code, kind = ui.ck === 'site' ? 'site' : 'source';
+  const heldIn = l => D.translatable.filter(t => t.kind === kind && !t.left_sheet_at && !jobOf(t.id, l).sent_at);
+  const topicOf = t => t.kind === 'site' ? 'Website wording' : [...new Set(textFps(t.id).map(x => D.topic[x.fp?.topic_id]?.name).filter(Boolean))].join(', ') || 'No focus point';
+  const held = heldIn(lang).sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '') || a.id - b.id), ids = new Set(held.map(t => t.id)), week = new Date(Date.now() - 7 * 864e5).toISOString();
+  for (const id of PICK) if (!ids.has(id)) PICK.delete(id);
+  const noEnglish = D.texts.filter(t => t.kind === 'source' && !D.segCount[t.id]).length;
+  const out = `<div class="card"><div class="row between sendbar"><h2>Waiting to be sent out <span class="mute">${held.length}</span></h2><button class="btn p" id="sendout" data-act="sendOut" data-l="${lang}" ${PICK.size ? '' : 'disabled'}>${PICK.size ? 'Send out ' + nOf(PICK.size, 'text') : 'Send out'}</button></div>
+    <p class="mute">Translators see a text only after you send it out. Check it first, tick it, then choose who gets it.</p>
+    <div class="row" style="margin-bottom:10px"><label>Language <select id="cl">${[['With translators', teams], ['No translator yet', D.langs.filter(l => !teams.includes(l))]].map(([g, ls]) => ls.length ? `<optgroup label="${g}">${ls.map(l => `<option value="${l.code}" ${l.code === lang ? 'selected' : ''}>${esc(l.name)} (${heldIn(l.code).length})</option>`).join('')}</optgroup>` : '').join('')}</select></label>
+      <label>Show <select id="ck"><option value="source">Texts</option><option value="site" ${kind === 'site' ? 'selected' : ''}>Website wording</option></select></label>${held.length ? '<input type="text" id="q" placeholder="Search by title or topic" aria-label="Search the texts waiting to be sent out">' : ''}</div>
+    ${held.length ? `<table data-stack="1"><tr><th><input type="checkbox" id="pickall" aria-label="Tick all texts in the list"></th><th>Text</th><th>Topic</th><th>Sections</th></tr>${held.map(t => `<tr data-s="${esc((t.title + ' ' + topicOf(t)).toLowerCase())}"><td><input type="checkbox" data-pick="${t.id}" ${PICK.has(t.id) ? 'checked' : ''} aria-label="${esc(t.title)}"></td><td><div><a href="#text/${t.id}/${lang}">${esc(t.title)}</a>${t.created_at > week ? ' <span class="pill s-live">New</span>' : ''}${inExcel(jobOf(t.id, lang)) ? ' <span class="pill">Done in the old Excel</span>' : ''}</div></td><td class="mute">${esc(topicOf(t))}</td><td>${D.segCount[t.id]}</td></tr>`).join('')}</table>` : `<p>Everything is sent out in ${esc(langName(lang))}.</p>`}
+    ${kind === 'source' && noEnglish ? `<p class="mute">${nOf(noEnglish, 'more text has', 'more texts have')} no English in the sheet yet, so there is nothing to send.</p>` : ''}</div>`;
+  // 3. who has what
+  const js = D.jobs.filter(j => D.text[j.text_id]), T = ['translating', 'outdated'], C = ['pr1', 'pr2', 'web1', 'web2'], now = today();
+  const person = p => { const ls = D.userLangs.filter(x => x.user_id === p.id && x.level === 'main').map(x => x.lang), todo = js.filter(j => j.assignee === p.id && j.sent_at && j.status === 'todo'), doing = js.filter(j => T.includes(j.status) && (j.assignee || j.translated_by) === p.id), chk = js.filter(j => C.includes(j.status) && j.translated_by === p.id), done = js.filter(j => ['approved', 'live'].includes(j.status) && j.translated_by === p.id), late = [...todo, ...doing].filter(j => j.due && j.due < now);
+    return { p, ls, todo, doing, chk, done, late, n: todo.length + doing.length }; };
+  const ppl = D.profiles.filter(p => hasPerm(p.id, 'translate') && !hasPerm(p.id, 'accounts') || js.some(j => j.assignee === p.id)).map(person).sort((a, b) => b.late.length - a.late.length || b.n - a.n || a.p.name.localeCompare(b.p.name));
+  const line = j => `<div class="row between"><span><a href="#text/${j.text_id}/${j.lang}">${esc(D.text[j.text_id].title)}</a> · ${esc(langName(j.lang))}</span><span class="row">${pill(j.status)}${j.due ? `<span class="${j.due < now ? 'pill s-outdated' : 'mute'}">due ${dmy(j.due)}</span>` : ''}${j.status === 'todo' ? `<button class="x" data-act="holdBack" data-v="${j.id}">Take back</button>` : ''}</span></div>`;
+  const who = `<div class="card"><h2>Who has what</h2>${ppl.map(x => `<details class="comment"><summary><b>${esc(x.p.name)}</b> <span class="mute">${x.ls.length === D.langs.length ? 'All languages' : esc(x.ls.map(langName).join(', '))}</span> ${awayOn(x.p.id, now) ? '<span class="pill">Away</span>' : ''} ${x.late.length ? `<span class="pill s-outdated">${x.late.length} late</span>` : ''} ${x.n ? `${x.todo.length} to start · ${x.doing.length} in progress` : '<span class="pill">Nothing to do</span>'}${x.chk.length ? ` · ${x.chk.length} being checked` : ''}${x.done.length ? ` · ${x.done.length} finished` : ''}</summary>${[...x.late, ...[...x.doing, ...x.todo].filter(j => !x.late.includes(j)), ...x.chk].slice(0, 40).map(line).join('') || '<p class="mute">No texts at the moment.</p>'}</details>`).join('') || '<p class="mute">No translators yet. Add them under People and roles.</p>'}</div>`;
+  // 4. needs you
+  const old = new Date(Date.now() - 7 * 864e5).toISOString(), free = js.filter(j => j.sent_at && !j.assignee && j.status === 'todo' && j.sent_at < old), ready = js.filter(j => j.status === 'approved'), stuck = js.filter(j => [...T, ...C].includes(j.status) && j.updated_at < old), nobody = js.filter(j => C.includes(j.status) && !canCheck(j).length), lateAll = js.filter(j => j.due && j.due < now && WORK.includes(j.status));
+  const need = [[nobody, 'Nobody can do the next check', 'The language needs one more proofreader who did not translate or check it.'], [lateAll, 'Past the due date', ''], [stuck, 'No change for a week', ''], [free, 'Sent out a week ago, and nobody has taken it', ''], [ready, 'Passed every check, ready to publish', '<a href="#publish">Open Publish</a>']].filter(x => x[0].length);
+  const needs = `<div class="card"><h2>Needs you</h2>${need.map(([xs, h, more]) => `<details class="comment"><summary><b>${xs.length}</b> ${h}</summary>${more ? `<p class="mute">${more}</p>` : ''}${xs.slice(0, 30).map(line).join('')}${xs.length > 30 ? `<p class="mute">And ${xs.length - 30} more.</p>` : ''}</details>`).join('') || '<p class="mute">Nothing is stuck, late or waiting for you.</p>'}</div>`;
+  return head('Control room', 'What came in from the spreadsheet, what goes out to the team, and who is working on what. Only admins see this page.') + sheet + needs + out + who;
 };
 // ---------- the team map, the timeline, connections, the meeting page, and the cards that go with them ----------
 const STAR = 'M0-11 3.2-3.4 11-3.4 4.6 1.3 6.8 9 0 4.4-6.8 9-4.6 1.3-11-3.4-3.2-3.4Z';
@@ -1111,7 +1162,7 @@ V.help = () => {
     (can('translate') || all ? card('Translating', step(['Open <b>Translate</b>. Texts assigned to you, and texts whose English changed, come first.', 'Press <b>I\'ll take this one</b> on a text nobody has. Then it is yours and nobody else can type in it. <b>Give it back</b> on the text lets someone else take it.', 'Translate section by section. Each section saves by itself when you leave it, and your typing is kept even if the connection drops.', 'Read the yellow notes under a section: agreed glossary words, missing numbers, a Bible quote, or the same sentence translated differently elsewhere.', 'A sentence that was already translated in another text is filled in for you. Check it and keep it or change it.', 'Already have a translation in Word? Use <b>Paste an earlier translation</b> and it goes into the right sections.', 'When every section is done, press <b>Send to proofreading</b>. It tells you if a section is still empty.']) + `<p class="mute">Useful buttons on a text: <b>Compare with</b> shows another finished language beside the English. <b>Reading view</b> shows the whole text as running prose. <b>Earlier versions</b> shows what changed and lets you put an older version back.</p>`, vid('translate', 'how to translate')) : '') +
     (can('proofread') || all ? card('Proofreading', step(['Open <b>Proofread</b>. Every text gets two proofreads and two website checks, each by a different person. You never check your own translation.', 'Use <b>Comment on this section</b> to point at one sentence. You can change the wording there as a suggestion: the translator sees what changed and accepts it with one click.', 'Write <b>@Name</b> in a comment to notify someone.', 'Press <b>Approve</b> if it is good. If the language has a checklist, you tick each line first.', 'Press <b>Ask for changes</b> to send it back. Your open comments go with it.']), vid('proofread', 'how to proofread')) : '') +
     (can('assign') || all ? card('Leading a language', step(['<b>Sets of texts</b>: texts go out in sets. <b>Assign the whole set</b> gives every text in it to one person with one due date.', '<b>Translator pack</b> on a set downloads a Word file with instructions, the glossary and the texts, ready to send to a new translator.', 'On any text, open <b>Notes for your language</b> to write a style guide and the checklist proofreaders confirm before approving.', 'Someone who is away shows as "away" when you assign. People add their dates on their account page.', '<b>Share to read</b> on a text makes a link for someone outside the team, such as a pastor, to read it for 30 days.'])) : '') +
-    (can('accounts') || can('publish') || all ? card('Running the project', `<table class="kv"><tr><th>New people</th><td><b>People and roles</b>, then <b>Create account</b>. Choose their first set and you get a welcome message to copy and send them yourself.</td></tr><tr><th>Someone changes their name</th><td><b>Edit</b> on the same page. The username changes along with the name, and their password and work stay the same. You get a short message to send them.</td></tr><tr><th>Someone leaves</th><td><b>Remove access</b> on the same page signs them out and closes the dashboard to them. Their work and name stay.</td></tr><tr><th>Publishing</th><td><b>Publish</b> lists texts that passed all four checks. <b>Take off the website</b> on a text removes it again without losing it.</td></tr><tr><th>The spreadsheet</th><td>The database spreadsheet stays the master copy. <b>Sheet check</b> lists what to fix in it, with the cell, and every English change made here that still needs copying into it.</td></tr><tr><th>Something broke</th><td>If a page breaks for someone, admins get a notification and the details are in the <b>Activity log</b>.</td></tr><tr><th>Meetings</th><td><b>Meeting summary</b> gathers what is stuck, what is late, open tickets and who is away since the last meeting.</td></tr><tr><th>Reports</th><td>The board report, credits for the website and an update for supporters are ready to copy. <b>Overview</b> shows when each language finishes at the current pace.</td></tr></table>`, vid('tour', 'the full tour')) : '') +
+    (can('accounts') || can('publish') || all ? card('Running the project', `<table class="kv"><tr><th>New texts</th><td>They come in from the spreadsheet by themselves. In the <b>Control room</b>, tick the ones you have checked and press <b>Send out</b>. Translators only see what was sent out.</td></tr><tr><th>New people</th><td><b>People and roles</b>, then <b>Create account</b>. Choose their first set and you get a welcome message to copy and send them yourself.</td></tr><tr><th>Someone changes their name</th><td><b>Edit</b> on the same page. The username changes along with the name, and their password and work stay the same. You get a short message to send them.</td></tr><tr><th>Someone leaves</th><td><b>Remove access</b> on the same page signs them out and closes the dashboard to them. Their work and name stay.</td></tr><tr><th>Publishing</th><td><b>Publish</b> lists texts that passed all four checks. <b>Take off the website</b> on a text removes it again without losing it.</td></tr><tr><th>The spreadsheet</th><td>The database spreadsheet stays the master copy. <b>Sheet check</b> lists what to fix in it, with the cell, and every English change made here that still needs copying into it.</td></tr><tr><th>Something broke</th><td>If a page breaks for someone, admins get a notification and the details are in the <b>Activity log</b>.</td></tr><tr><th>Meetings</th><td><b>Meeting summary</b> gathers what is stuck, what is late, open tickets and who is away since the last meeting.</td></tr><tr><th>Reports</th><td>The board report, credits for the website and an update for supporters are ready to copy. <b>Overview</b> shows when each language finishes at the current pace.</td></tr></table>`, vid('tour', 'the full tour')) : '') +
     card('Exploring the texts', `<table class="kv"><tr><th>Timeline</th><td>Every dated source text from the earliest to the Qur'an, by tradition. Filter by topic.</td></tr><tr><th>Connections</th><td>Pick a passage of the Qur'an and see every earlier text behind it, and which other passages each source feeds.</td></tr><tr><th>Motif tracker</th><td>Follow a motif from text to text, and mark where it is missing.</td></tr><tr><th>Team map</th><td>The world map with a star for everyone on the team.</td></tr></table>`) +
     card('Meetings and news', step(['Open <b>Team and meetings</b> and <b>drag over the boxes when you are usually free</b>. On a phone, tap a box, or hold and then drag. Each box is half an hour.', 'When an organiser asks about certain dates, answer the same way.', 'Press <b>Available</b> or <b>Unavailable</b> on a meeting. <b>Join</b> opens the call, and <b>Add to calendar</b> puts it in your own calendar.', 'You are told about a new, moved or cancelled meeting, and reminded a day and an hour before.'])) +
     card('Keyboard shortcuts', `<table class="kv"><tr><th><kbd>/</kbd></th><td>Jump to the search box</td></tr><tr><th><kbd>Ctrl</kbd> <kbd>Enter</kbd></th><td>Next section while translating (<kbd>Shift</kbd> goes back)</td></tr><tr><th><kbd>Ctrl</kbd> <kbd>S</kbd></th><td>Save the draft</td></tr><tr><th><kbd>Tab</kbd></th><td>On a new page, the first press offers "Skip to the page"</td></tr></table>`) +
@@ -1171,7 +1222,7 @@ let turn = 0;   // goes up with every page the person opens, so a slower live re
 // must not draw over the page the person is already using.
 // The menu, in groups. A page not named here lands in the last group, so a new page is never lost.
 const SHUT = { Explore: true, Reports: true };   // folded until someone opens them
-const GROUPS = [['', ['overview', 'mine']], ['Work', ['sets', 'translate', 'proofread', 'publish', 'tickets']],
+const GROUPS = [['', ['overview', 'control', 'mine']], ['Work', ['sets', 'translate', 'proofread', 'publish', 'tickets']],
   ['Texts', ['tracker', 'texts', 'wording', 'manuscripts', 'bibles', 'sheets', 'sheet']], ['Explore', ['timeline', 'links', 'motifs']],
   ['Team', ['map', 'team', 'brief', 'people']], ['Reports', ['reports', 'log']]];
 // After a page opened from data already loaded, look for anything newer and redraw only if there is.
@@ -1218,7 +1269,7 @@ window.addEventListener('unhandledrejection', e => report(e.reason));
 // has unsaved text, or has a dialog open: then it waits until they are done.
 // ponytail: every change reloads the page's data; fine for a team this size, load single rows if it grows past ~50 people online
 let live = null, online = [], timer;
-const LIVE = ['jobs', 'activity', 'notifications', 'tickets', 'ticket_comments', 'job_comments', 'announcements', 'meetings', 'meeting_replies', 'text_sets', 'date_polls', 'poll_answers'];
+const LIVE = ['jobs', 'activity', 'notifications', 'tickets', 'ticket_comments', 'job_comments', 'announcements', 'meetings', 'meeting_replies', 'text_sets', 'date_polls', 'poll_answers', 'sheet_sync_state'];
 const busy = () => paint || saving || $('dialog[open], .app.open, .sugg') || document.activeElement?.matches('main input, main textarea, main select, header input') ||
   [...document.querySelectorAll('main textarea, main input[type=text]')].some(t => t.value !== t.defaultValue);
 const soon = (ms = 700) => { clearTimeout(timer); timer = setTimeout(refresh, ms); };
@@ -1494,26 +1545,31 @@ const ACT = {
   reading() { ui.read = !ui.read; saveUi(); },
   fillq(d) { const b = $('#q'); b.value = d.v; b.dispatchEvent(new Event('input', { bubbles: true })); return false; },
   print() { window.print(); return false; },
+  async syncNow() { await q(sb.rpc('sync_now')); toast('Asked for a sync. It takes about a minute.'); },
+  async syncAnyway() { if (!confirm('Load the spreadsheet even though a lot is missing from it?\n\nTexts that are missing stay here with their translations. Focus points that are missing are removed.')) return false; await q(sb.rpc('sync_now', { anyway: true })); toast('Loading it. It takes about a minute.'); },
+  async holdBack(d) { await q(sb.rpc('hold_back', { job: +d.v })); toast('Taken back. Translators no longer see it.'); },
+  sendOut(d) {
+    const ids = [...PICK], people = translatorsOf(d.l); if (!ids.length) return false;
+    form(`Send out ${nOf(ids.length, 'text')} in ${esc(langName(d.l))}`, people.length ? `<label class="field">Who gets ${ids.length === 1 ? 'it' : 'them'}<select name="who"><option value="">Everyone who translates into ${esc(langName(d.l))} (${people.length}), first come first served</option>${people.map(p => { const a = D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}">${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + dmy(a.from_day) : 'until ' + dmy(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due (optional)<input type="date" name="due" min="${today()}"></label><p class="mute">They get a notification. You can take a text back until someone starts on it.</p>` : `<p>Nobody translates into ${esc(langName(d.l))} yet. You can send ${ids.length === 1 ? 'it' : 'them'} out now, and the first translator you add will find ${ids.length === 1 ? 'it' : 'them'} waiting.</p>`, 'Send out', async f => {
+      const n = await q(sb.rpc('send_out', { texts: ids, l: d.l, who: f.who || null, due_on: f.due || null }));
+      PICK.clear(); toast(n === ids.length ? nOf(n, 'text') + ' sent out' : `${n} sent out, ${ids.length - n} left alone because someone else has them`);
+    }); return false;
+  },
   assignSet(d) {
-    const texts = D.setItems.filter(i => i.set_id === +d.v).map(i => i.text_id).filter(id => D.segCount[id]), people = D.profiles.filter(p => D.userLangs.some(x => x.user_id === p.id && x.lang === d.l && x.level === 'main'));
+    const texts = D.setItems.filter(i => i.set_id === +d.v).map(i => i.text_id).filter(id => D.segCount[id]), people = translatorsOf(d.l);
     if (!texts.length) return toast('This set has no texts with English yet', true), false;
-    form(`Assign all ${texts.length} texts in ${esc(langName(d.l))}`, `<label class="field">Person<select name="who" required><option value="">Choose</option>${people.map(p => { const a = D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}">${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + dmy(a.from_day) : 'until ' + dmy(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due<input type="date" name="due"></label><p class="mute">Texts already being checked or finished keep going as they are; they are only given the new person and date.</p>`, 'Assign', async f => {
-      for (const id of texts) {
-        let j = jobOf(id, d.l).id;
-        if (!j) j = (await q(sb.from('jobs').insert({ text_id: id, lang: d.l }).select('id').single())).id;
-        await q(sb.rpc('assign_job', { job: j, who: f.who, due_on: f.due || null }));
-      }
-      toast(`${texts.length} texts assigned`);
+    form(`Assign all ${texts.length} texts in ${esc(langName(d.l))}`, `<label class="field">Person<select name="who"><option value="">Everyone who translates into ${esc(langName(d.l))}</option>${people.map(p => { const a = D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}">${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + dmy(a.from_day) : 'until ' + dmy(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due<input type="date" name="due"></label><p class="mute">Texts already being checked or finished keep going as they are; they are only given the new person and date.</p>`, 'Assign', async f => {
+      await q(sb.rpc('send_out', { texts, l: d.l, who: f.who || null, due_on: f.due || null, take: !!f.who }));
+      toast(`${nOf(texts.length, 'text')} sent out`);
     }); return false;
   },
   async changes(d) { await q(sb.rpc('request_changes', { job: +d.v, note: $('#cm').value })); toast('Sent back to the translator'); },
   async publish(d) { await q(sb.rpc('publish_job', { job: +d.v })); toast('Published'); },
   assign(d) {
-    const j = jobOf(+d.v, d.l), people = D.profiles.filter(p => D.userLangs.some(x => x.user_id === p.id && x.lang === d.l && x.level === 'main'));
+    const j = jobOf(+d.v, d.l), people = translatorsOf(d.l);
     form('Assign', `<label class="field">Person<select name="who"><option value="">Nobody</option>${people.map(p => { const a = awayOn(p.id, today()) || D.away.find(x => x.user_id === p.id && x.to_day >= today()); return `<option value="${p.id}" ${p.id === j.assignee ? 'selected' : ''}>${esc(p.name)}${a ? ` (away ${a.from_day > today() ? 'from ' + dmy(a.from_day) : 'until ' + dmy(a.to_day)})` : ''}</option>`; }).join('')}</select></label><label class="field">Due<input type="date" name="due" value="${esc(j.due || '')}"></label>`, 'Save', async f => {
-      let id = j.id;
-      if (!id) id = (await q(sb.from('jobs').insert({ text_id: +d.v, lang: d.l }).select('id').single())).id;
-      await q(sb.rpc('assign_job', { job: id, who: f.who || null, due_on: f.due || null }));
+      if (j.id) await q(sb.rpc('assign_job', { job: j.id, who: f.who || null, due_on: f.due || null }));
+      else await q(sb.rpc('send_out', { texts: [+d.v], l: d.l, who: f.who || null, due_on: f.due || null, take: true }));
     }); return false;
   },
   editEnglish(d) {
@@ -1654,11 +1710,15 @@ const ACT = {
   editSet(d) {
     const s = D.sets.find(x => x.id === +d.v) || { status: 'preparing' };
     form(s.id ? 'Edit set' : 'New set', F('name', 'Name', s.name, 'e.g. Set 4: Alexander') + `<label class="field">Status<select name="status">${Object.entries(SETSTAT).map(([k, v]) => `<option value="${k}" ${k === s.status ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-      <label class="field">Waiting for (if it is waiting)<input type="text" name="waiting_on" value="${esc(s.waiting_on || '')}" placeholder="e.g. finding the Arabic manuscript"></label><label class="field">Due<input type="date" name="due" value="${esc(s.due || '')}"></label>`, 'Save', async f => {
+      <label class="field">Waiting for (if it is waiting)<input type="text" name="waiting_on" value="${esc(s.waiting_on || '')}" placeholder="e.g. finding the Arabic manuscript"></label><label class="field">Due<input type="date" name="due" value="${esc(s.due || '')}"></label><p class="mute">When you set it to “${SETSTAT.sent}”, its texts go to everyone who translates into your languages, and they are notified.</p>`, 'Save', async f => {
       const row = { name: f.name, status: f.status, waiting_on: f.waiting_on, due: f.due || null };
       if (s.id) await q(sb.from('text_sets').update(row).eq('id', s.id)); else await q(sb.from('text_sets').insert(row));
-      if (f.status === 'sent' && s.status !== 'sent') await q(sb.from('announcements').insert({ body: `New set of texts sent out: "${f.name}". Find it under Translate.`, roles: ['translator'] }));
-      toast('Set saved');
+      let n = 0;   // newly sent: its texts go out in every language that has translators and that this person organises
+      if (f.status === 'sent' && s.status !== 'sent') {
+        const texts = D.setItems.filter(i => i.set_id === s.id).map(i => i.text_id).filter(t => D.segCount[t]);
+        if (texts.length) for (const l of D.langs) if ((D.myLangs.includes(l.code) || can('overview')) && translatorsOf(l.code).some(p => !hasPerm(p.id, 'accounts'))) { await q(sb.rpc('send_out', { texts, l: l.code, who: null, due_on: f.due || null })); n++; }
+      }
+      toast(n ? `Set saved, and its texts sent out in ${nOf(n, 'language')}` : 'Set saved');
     }); return false;
   },
   setAdd(d) {
@@ -1772,8 +1832,8 @@ const ACT = {
       ${sets.length ? `<div class="row"><label class="field" style="flex:1">First set to assign (optional)<select name="set"><option value="">None</option>${sets.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label><label class="field">Due<input type="date" name="due"></label></div>` : ''}
       <p class="mute">Next you get a welcome message to send them, with their sign-in details.</p>`, 'Create account', async (f, fd) => {
       const id = await q(sb.rpc('create_account', { email: f.email, password: f.password, name: f.name, roles: fd.getAll('roles'), langs: fd.getAll('langs'), maybe: fd.getAll('maybe') })), lang = fd.getAll('langs')[0], set = sets.find(x => x.id === +f.set);
-      const texts = set && lang ? items.filter(i => i.set_id === set.id).map(i => i.text_id).filter(t => D.segCount[t]) : [];
-      for (const t of texts) { let j = jobOf(t, lang).id; if (!j) j = (await q(sb.from('jobs').insert({ text_id: t, lang }).select('id').single())).id; await q(sb.rpc('assign_job', { job: j, who: id, due_on: f.due || null })); }
+      let texts = set && lang ? items.filter(i => i.set_id === set.id).map(i => i.text_id).filter(t => D.segCount[t]) : [];
+      if (texts.length) try { await q(sb.rpc('send_out', { texts, l: lang, who: id, due_on: f.due || null, take: true })); } catch (e) { texts = []; toast('The account is ready, but the set was not assigned: ' + e.message, true); }
       const msg = `Hi ${f.name}, welcome to the IQP Dashboard! 🎉\n\nLink: ${location.href.split('#')[0]}\nUsername: ${f.email}\nInitial password: ${f.password}\n\nGo to "Your account" to change your password, and download the dashboard as an app for quicker access. The Help page shows how everything works in a few minutes.${texts.length ? `\n\nYour first texts are waiting for you under "My work": ${set.name} (${texts.length} texts${f.due ? ', due ' + dmy(f.due) : ''}).` : ''}\n\nSo glad to have you with us!`;
       setTimeout(() => form('Welcome message for ' + esc(f.name), `<p class="mute">Copy it and send it to them yourself, for example on WhatsApp. The dashboard does not send it, and their @intertextualquran.com address is only for signing in, not an inbox. The password is not shown again.</p><label class="field">Message<textarea name="body" style="min-height:300px">${esc(msg)}</textarea></label>`, 'Copy', async g => { await navigator.clipboard.writeText(g.body); toast('Copied'); }), 400);
       toast('Account created for ' + f.email);
@@ -1811,6 +1871,9 @@ async function smallPhoto(file) {
   return c.toDataURL('image/jpeg', 0.82);
 }
 document.addEventListener('change', async e => {
+  if (e.target.id === 'cl' || e.target.id === 'ck') { ui[e.target.id] = e.target.value; PICK.clear(); saveUi(); e.target.blur(); return go(); }
+  if (e.target.dataset.pick) { const id = +e.target.dataset.pick; if (e.target.checked) PICK.add(id); else PICK.delete(id); return pickLabel(); }
+  if (e.target.id === 'pickall') { for (const b of document.querySelectorAll('[data-pick]')) if (!b.closest('tr').hidden) { b.checked = e.target.checked; if (b.checked) PICK.add(+b.dataset.pick); else PICK.delete(+b.dataset.pick); } return pickLabel(); }
   if (e.target.dataset.msfile && e.target.files[0]) {
     const file = e.target.files[0], id = +e.target.dataset.msfile;
     if (file.size > 52428800) return toast('That file is over 50 MB', true);
